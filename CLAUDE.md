@@ -24,7 +24,7 @@ uv venv -p 3.13 && uv pip install -e . --group dev   # dev setup
 .venv/bin/easy_sm --help
 ```
 
-## What exists (2.1.0)
+## What exists (2.2.0)
 
 ```
 easy_sm/
@@ -46,7 +46,8 @@ easy_sm/
 │   ├── __main__.py    # python -m runtime train | serve | run COMMAND...
 │   ├── train.py       # run_training(): calls train(), failure file for SageMaker
 │   ├── serve.py       # make_app(handler): WSGI app (/ping, /invocations); gunicorn via create(), worker_count();
-│   │                  #   Handler may raise with a 4xx status_code, or set content_type for non-JSON results
+│   │                  #   Handler may raise with a 4xx status_code, set content_type for non-JSON results,
+│   │                  #   or set accepts to limit request types (checked at startup)
 │   └── run.py         # build_command() (.py → python), exec in src/
 └── scaffold/          # files `easy_sm init` writes into a new project
     ├── easy_sm.toml

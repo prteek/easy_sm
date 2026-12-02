@@ -428,7 +428,7 @@ DIAGRAMS["14-serve-invoke"] = dict(
            N("i", "easy_sm endpoints invoke --local\n-d DATA or @file"), N("rb", "request_body, POST\n127.0.0.1:P/invocations"),
            N("i1", "something\nanswering?", "check"), N("ie1", "exit 1: start it with serve --local", "fail"),
            N("rt", "route?", "check"), N("p200", "200 status ok", "ok"), N("p404", "404 no route", "fail"),
-           N("dc", "JSON parses\nor CSV?", "check"), N("p400", "400 with the reason", "fail"),
+           N("dc", "type in Handler.accepts,\nthen JSON parses or CSV?", "check"), N("p400", "400 with the reason", "fail"),
            N("hd", "handler(data) and\nencoding succeed?", "check"), N("p500", "500, traceback in container logs", "fail"),
            N("ce", "raised with a 4xx\nstatus_code?", "check"), N("p4xx", "that 4xx, JSON body,\nno traceback", "fail"),
            N("p2", "200 result: JSON, or\nas is with content_type", "ok"), N("io", "invoke prints body, exit 0", "ok"), N("ie2", "invoke: exit 1, 'HTTP 4xx/5xx …'", "fail")],

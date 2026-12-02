@@ -5,7 +5,7 @@ import io
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from wsgiref.util import setup_testing_defaults
 
 import pytest
@@ -195,6 +195,67 @@ def test_client_error_from_a_csv_handler_is_still_json():
     assert (status, headers["Content-Type"], json.loads(body)) == (
         "400 Bad Request", "application/json", {"errors": ["row 1: bad"]}
     )
+
+
+def recording(**attributes: Any):
+    """A handler with these class attributes that records the data it was called with."""
+
+    class Handler:
+        calls: ClassVar[list[Any]] = []
+
+        def __call__(self, data):
+            self.calls.append(data)
+            return "ok"
+
+    for name, value in attributes.items():
+        setattr(Handler, name, value)
+    return Handler()
+
+
+def test_type_outside_accepts_is_a_400_and_never_reaches_the_handler():
+    handler = recording(accepts=("text/csv",))
+    status, body = call(make_app(handler), "POST", "/invocations", b'[["1", "2"]]')
+    assert (status, body) == (
+        "400 Bad Request",
+        {"error": "unsupported content type 'application/json', this endpoint accepts text/csv"},
+    )
+    assert handler.calls == []
+
+
+def test_accepted_type_reaches_the_handler_decoded():
+    handler = recording(accepts=("text/csv",))
+    assert call(make_app(handler), "POST", "/invocations", b"1,2\n", "text/csv")[0] == "200 OK"
+    assert handler.calls == [[["1", "2"]]]
+
+
+def test_without_accepts_json_and_csv_both_reach_the_handler():
+    handler = recording()
+    call(make_app(handler), "POST", "/invocations", b"[1]")
+    call(make_app(handler), "POST", "/invocations", b"1\n", "text/csv")
+    assert handler.calls == [[1], [["1"]]]
+
+
+@pytest.mark.parametrize("attributes", [{}, {"accepts": ("Text/CSV",)}])
+def test_media_type_matches_ignoring_case_and_parameters(attributes):
+    handler = recording(**attributes)
+    status, _ = call(make_app(handler), "POST", "/invocations", b"1\n", "Text/CSV; charset=utf-8")
+    assert status == "200 OK" and handler.calls == [[["1"]]]
+
+
+def test_accepts_as_a_bare_string_fails_at_startup():
+    with pytest.raises(TypeError, match="tuple"):
+        make_app(recording(accepts="text/csv"))
+
+
+@pytest.mark.parametrize("accepts", [("image/png",), ()])
+def test_accepts_with_a_type_easy_sm_cannot_decode_or_none_at_all_fails_at_startup(accepts):
+    with pytest.raises(ValueError, match="Handler.accepts"):
+        make_app(recording(accepts=accepts))
+
+
+def test_type_outside_accepts_that_cannot_be_decoded_anyway_is_still_a_400():
+    status, body = call(make_app(recording(accepts=("text/csv",))), "POST", "/invocations", b"x", "text/plain")
+    assert status == "400 Bad Request" and "text/plain" in body["error"]
 
 
 def test_sample_project_trains_then_serves(project):

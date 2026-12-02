@@ -42,13 +42,14 @@ class Handler:
     def __call__(self, data): ...    # return anything JSON can hold
 ```
 
-To reject a request that breaks your model's contract with a 400 (not a 500), raise an exception with a `status_code`. To answer in CSV instead of JSON, set `content_type`. Neither needs an import from easy_sm:
+To reject a request that breaks your model's contract with a 400 (not a 500), raise an exception with a `status_code`. To accept only CSV requests, set `accepts`; to answer in CSV instead of JSON, set `content_type`. Neither needs an import from easy_sm:
 
 ```python
 class ContractError(ValueError):
     status_code = 400                         # any 4xx: the caller gets this status
 
 class Handler:
+    accepts = ("text/csv",)                   # any other request type gets a 400
     content_type = "text/csv"                 # __call__ returns a str (or bytes), sent as is
 
     def __call__(self, rows):                 # CSV requests arrive as rows of strings

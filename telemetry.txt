@@ -1,6 +1,29 @@
 PROJECT: easy_sm
 
 2026-12-02:
+  FINDING: rental AVM on 2.1.0 vs live 1.x: one regression in 45 requests
+    Same model on a 2.1.0 SageMaker test endpoint and the live 1.x one, 45 identical requests:
+    42 identical, including every valid response byte for byte and all 31 contract breaches.
+    Regression: an application/json body [["602.77", "2", "cherwell", ...]] got 400 on 1.x and
+    200 (scored) on 2.1.0. The JSON list decodes to the same value as the CSV rows, so the
+    Handler can't tell them apart; the content type is known only in make_app.
+    Project endpoint test: 49 of 50 on 2.1.0.
+
+  CHANGE: Handler.accepts limits the request types an endpoint takes
+    accepts = ("text/csv",): any other type gets 400 {"error": "unsupported content type
+    '<type>', this endpoint accepts text/csv"} before decoding; the Handler isn't called. Checked
+    once in make_app at container start: a bare string, non-string entries, an empty tuple or a
+    type decode() can't handle raise there. Media types now match lower-cased and without
+    parameters ("Text/CSV; charset=utf-8" -> "text/csv"), which also fixes Text/CSV getting 400.
+    Effect: 164 -> 173 tests. Released as 2.2.0.
+
+  DECISION: accepts attribute, and 400 (not 415) for a type outside it
+    Rejected: passing the content type to __call__ (changes the Handler contract for every
+    project, or needs signature inspection); accepting the JSON list as a wider contract (callers
+    gain nothing, a second input format to support). 415 Unsupported Media Type is more precise,
+    but existing callers and contracts expect 400, and the runtime already answers an unknown
+    type with 400.
+
   CHANGE: Handler can reject a request with a 4xx and answer in a format other than JSON
     Raise any exception with an int status_code that Python's HTTPStatus knows as 4xx: the
     response is that status, body = the exception's single dict/list argument, else
