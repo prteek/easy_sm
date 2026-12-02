@@ -33,6 +33,7 @@ SETTINGS: dict[str, Setting] = {
     "train.input": Setting(str),
     "train.output": Setting(str),
     "train.timeout": Setting(str, default="24h"),
+    "train.env": Setting(dict),  # environment variables of the training container
     "run.instance": Setting(str, default="ml.t3.medium"),
     "run.timeout": Setting(str, default="24h"),
     "run.env": Setting(dict),
@@ -43,6 +44,7 @@ SETTINGS: dict[str, Setting] = {
     "endpoint.serverless": Setting(bool, default=False),
     "endpoint.memory": Setting(int, default=2048),
     "endpoint.concurrency": Setting(int, default=5),
+    "endpoint.env": Setting(dict),  # environment variables of the serving container
 }
 SECTIONS = {key.split(".")[0] for key in SETTINGS if "." in key}
 
@@ -119,9 +121,9 @@ def load(path: Path) -> Config:
         raise ConfigError(f"{path}: app_name is missing")
     check_app_name(values["app_name"])
 
-    env = values.get("run.env", {})
-    if not all(isinstance(v, str) for v in env.values()):
-        raise ConfigError(f"{path}: run.env values must be strings, e.g. DEBUG = \"true\"")
+    for key, value in values.items():
+        if key.endswith(".env") and not all(isinstance(v, str) for v in value.values()):
+            raise ConfigError(f"{path}: {key} values must be strings, e.g. DEBUG = \"true\"")
 
     return Config(path, values)
 

@@ -30,6 +30,14 @@ def test_train_local_dry_run_prints_the_docker_command_and_creates_nothing(proje
     assert not (project / ".easy_sm").exists()  # dry run: no folders made
 
 
+def test_train_local_dry_run_shows_train_env_from_the_config(project):
+    toml = project / "easy_sm.toml"
+    toml.write_text(toml.read_text().replace('[train]\n', '[train]\nenv = { OMP_NUM_THREADS = "4" }\n'))
+    result = runner.invoke(app, ["train", "--local", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "OMP_NUM_THREADS=4" in json.loads(result.stdout)["docker"]
+
+
 def test_run_local_dry_run_keeps_each_env_value_as_one_argument(project):
     (project / "src" / "clean.py").write_text("print('hi')\n")
     result = runner.invoke(app, ["run", "--local", "--dry-run", "--env", "MSG=hi --privileged", "clean.py", "-x"])

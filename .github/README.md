@@ -42,6 +42,21 @@ class Handler:
     def __call__(self, data): ...    # return anything JSON can hold
 ```
 
+To reject a request that breaks your model's contract with a 400 (not a 500), raise an exception with a `status_code`. To answer in CSV instead of JSON, set `content_type`. Neither needs an import from easy_sm:
+
+```python
+class ContractError(ValueError):
+    status_code = 400                         # any 4xx: the caller gets this status
+
+class Handler:
+    content_type = "text/csv"                 # __call__ returns a str (or bytes), sent as is
+
+    def __call__(self, rows):                 # CSV requests arrive as rows of strings
+        if errors := validate(rows):
+            raise ContractError({"errors": errors})   # 400, body {"errors": [...]}
+        return "\n".join(",".join(map(str, p)) for p in self.model.predict(rows))
+```
+
 Put shared code, like feature steps, in its own file such as `src/features.py`, and import it from both. Keep any class you save inside a model there too, not in `train.py`, so the endpoint can load it.
 
 Need a library? `uv add scikit-learn`. easy_sm rebuilds the image only when your code or dependencies change.
@@ -118,6 +133,13 @@ Instance types, S3 paths and other defaults live in `easy_sm.toml` in your proje
 
 ```bash
 easy_sm train --instance ml.m5.2xlarge
+```
+
+To set environment variables in the containers, add `env` under `[train]`, `[run]` or `[endpoint]`. They apply locally (`--local`) and on SageMaker alike. An endpoint starts one worker per CPU, and each worker loads its own copy of the model, so a big model may need fewer:
+
+```toml
+[endpoint]
+env = { SAGEMAKER_MODEL_SERVER_WORKERS = "1" }
 ```
 
 ## Customise the image

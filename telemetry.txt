@@ -27,6 +27,34 @@ PROJECT: easy_sm
     have crashed the response outside the handler's try. Unknown codes such as 499 are a 500.
     An error body that isn't JSON-serialisable is also a 500 with the reason in the logs.
 
+  CHANGE: serving worker count from SAGEMAKER_MODEL_SERVER_WORKERS
+    serve() started one gunicorn worker per os.cpu_count(), and every worker loads its own copy
+    of the model. The variable, if set (a whole number >= 1), now sets the count; anything else
+    stops the container at start with a message naming it. Same name SageMaker's own serving
+    containers read.
+    Why: the migrating 1.x endpoint is serverless with 4096 MB and a 20 MB model pickle, larger
+    in memory; one copy per host CPU risks slow cold starts or running out of memory.
+    Effect: local container (Docker VM with 8 CPUs): 8 workers by default -> 1 with
+    endpoint.env SAGEMAKER_MODEL_SERVER_WORKERS = "1". os.cpu_count() and
+    os.process_cpu_count() in the container both report 8. On a serverless endpoint: not measured.
+
+  CHANGE: train.env and endpoint.env settings
+    Before, only run.env reached a container; training jobs and models were sent no Environment.
+    Now [train] env goes to CreateTrainingJob Environment and train --local, [endpoint] env to
+    the model's PrimaryContainer Environment and serve --local, as -e KEY=VALUE locally. Values
+    must be strings in every *.env table. jobs inspect (training) and endpoints describe show
+    env names, not values. No --env flag on train or deploy: the toml settings cover the need.
+    Why: the migrating endpoint needs SAGEMAKER_MODEL_SERVER_WORKERS = "1" and
+    LOKY_MAX_CPU_COUNT = "1" (silences joblib core-count warnings); training jobs need thread
+    counts or log levels.
+    Effect: 142 -> 158 tests.
+
+  DECISION: not needed for the 1.x migration (checked)
+    Human version tags (content-hash tags and timestamped job names are enough); a volume size
+    setting (30 GB is ample); a data handoff command (run.output = train.input, locally
+    train --local --input .easy_sm/output); passing the request content type to the Handler
+    (it can reject JSON by checking rows are lists of strings).
+
   FINDING: make_diagrams.py writes new random ids and seeds on every run
     Regenerating changed all 20 diagrams although only 2 changed in content; the other 18 were
     reverted by hand. Seeding the ids from the diagram's content would stop the churn.

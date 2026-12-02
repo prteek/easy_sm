@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **easy_sm** is a Python CLI (Python >=3.13, built on Typer) for prototyping SageMaker training, jobs and endpoints locally with Docker, then running the same commands in the cloud.
 
-**Version 2 (2.0.0) is a complete rewrite** with no backward compatibility with 1.x; 1.x lives only in git history and on PyPI. Released 2026-11-04. The design and its reasons are in `decisions.md` (section *CLI redesign*). Only describe and document what exists in the code now.
+**Version 2 (2.0.0) is a complete rewrite** with no backward compatibility with 1.x; 1.x lives only in git history and on PyPI. Released 2026-11-04. The design and its reasons are in `telemetry.txt` (DECISION entries, 2026-11-03 onward). Only describe and document what exists in the code now.
 
 ### Design principles
 - **hf-style CLI**: commands grouped by resource then action (`easy_sm jobs ls`), the main object as a positional argument, sensible defaults, `--local` to run the same command in local Docker
@@ -45,7 +45,8 @@ easy_sm/
 │   ├── __init__.py    # /opt/ml paths, load_from() to import user code from src/
 │   ├── __main__.py    # python -m runtime train | serve | run COMMAND...
 │   ├── train.py       # run_training(): calls train(), failure file for SageMaker
-│   ├── serve.py       # make_app(handler): WSGI app (/ping, /invocations); gunicorn via create()
+│   ├── serve.py       # make_app(handler): WSGI app (/ping, /invocations); gunicorn via create(), worker_count();
+│   │                  #   Handler may raise with a 4xx status_code, or set content_type for non-JSON results
 │   └── run.py         # build_command() (.py → python), exec in src/
 └── scaffold/          # files `easy_sm init` writes into a new project
     ├── easy_sm.toml
@@ -63,13 +64,13 @@ pyproject.toml         # packaging (hatchling), dev dependency group, pytest/myp
 - `.github/README.md`: user guide, PyPI page and (via `pages.yml`) the GitHub Pages site. Minimal: two example workflows (train/deploy, run a script), command table, hf credits
 - `easy_sm/skill.md`: guide for coding agents, written by `easy_sm skill`. A test fails if a command is missing from it
 - `diagrams/`: flows and call maps. When a command or check changes, update `make_diagrams.py` and run `python3 diagrams/make_diagrams.py diagrams`
-- `summary.md`, `decisions.md`, `todolist.txt`: project docs (see `/dev:project-docs` under Skills)
+- `overview.txt`, `telemetry.txt`, `todolist.txt`: project docs (see `/dev:project-docs` under Skills)
 - When adding a command: update `skill.md`, the README command table and the diagrams
 - `easy_sm dockerfile` prints a header of rules plus `image.dockerfile(...)`; users save it with `> Dockerfile` (no `--write`: piping does it). A project `Dockerfile` replaces the generated one in `image_files()`
 
 ### Config (`easy_sm/config.py`)
 - Every known setting is listed in `SETTINGS` as `"section.name": Setting(type, env=..., default=...)`. Adding a setting = one line there (and a commented line in `scaffold/easy_sm.toml`)
-- `load(path)` rejects retired keys with a hint (`RETIRED`, e.g. `aws.profile`), unknown keys, wrong types, missing/invalid `app_name`, non-string `run.env` values. Raises `ConfigError`
+- `load(path)` rejects retired keys with a hint (`RETIRED`, e.g. `aws.profile`), unknown keys, wrong types, missing/invalid `app_name`, non-string values in any `*.env` table (`train.env`, `run.env`, `endpoint.env`). Raises `ConfigError`
 - `Config.resolve(key, flag)` returns `(value, source)`; `Config.get(key, flag)` returns the value. `env` is a parameter so tests pass a dict instead of patching `os.environ`
 - `app_name`: lowercase letters, digits, single hyphens, max 32 chars (it becomes the Docker image, ECR repo and SageMaker job/endpoint name prefix)
 - Env overrides: `AWS_REGION`, `SAGEMAKER_ROLE`. With no region set, boto3's own (`AWS_DEFAULT_REGION`, `~/.aws`) is used
@@ -105,7 +106,7 @@ pyproject.toml         # packaging (hatchling), dev dependency group, pytest/myp
 
 ## Skills
 
-- **`/dev:project-docs`** (`dev` plugin): maintains `summary.md`, `decisions.md` and `todolist.txt` at the repo root. Skip its `README.md`: the repo map is this file's "What exists" section and the user guide is `.github/README.md`, so new files are listed here
+- **`/dev:project-docs`** (`dev` plugin): maintains `overview.txt`, `telemetry.txt` and `todolist.txt` at the repo root (no project `README.md`: the repo map is this file's "What exists" section and the user guide is `.github/README.md`, so new files are listed here)
 - **`/dev:teaching-questions`** (`dev` plugin): 3 questions before a commit, on when `CLAUDE.local.md` (git-ignored) has `Teaching questions: on`
 
 ## BEFORE WRITING CODE

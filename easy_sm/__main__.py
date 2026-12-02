@@ -289,13 +289,15 @@ def train(
             model_dir, output_dir = local.local_paths(project)
             names = list(cloud.container_credentials(cfg.get("aws.region")))
             emit_json({"command": "train --local", "dry_run": True, "image": plan,
-                       "docker": local.train_command(plan["tag"], data_dir, model_dir, output_dir, names)})  # fmt: skip
+                       "docker": local.train_command(plan["tag"], data_dir, model_dir, output_dir, names,
+                                                         cfg.get("train.env"))})  # fmt: skip
             return
         tag = build_image(cfg)
         model_dir, output_dir = local.local_dirs(project)
         local.empty(model_dir)
         secrets = cloud.container_credentials(cfg.get("aws.region"))
-        docker_or_exit(local.train_command(tag, data_dir, model_dir, output_dir, list(secrets)), secrets)
+        command = local.train_command(tag, data_dir, model_dir, output_dir, list(secrets), cfg.get("train.env"))
+        docker_or_exit(command, secrets)
         typer.echo(model_dir)
         return
 
@@ -310,7 +312,7 @@ def train(
     def request(name: str, uri: str, role: str) -> dict[str, Any]:
         return cloud.training_job_request(
             name, uri, role, cfg.get("train.instance", instance), cfg.get("train.count", count),
-            input_s3, output_s3, seconds,
+            input_s3, output_s3, seconds, cfg.get("train.env"),
         )  # fmt: skip
 
     run_cloud_job(cfg, "training", request, no_wait, quiet, dry_run)
@@ -387,7 +389,7 @@ def serve(ctx: typer.Context, is_local: LocalFlag = False, port: PortOption = 80
     typer.echo(f"Serving {tag} on http://127.0.0.1:{port} (Ctrl-C to stop)", err=True)
     try:
         secrets = cloud.container_credentials(cfg.get("aws.region"))
-        docker_or_exit(local.serve_command(tag, model_dir, port, list(secrets)), secrets)
+        docker_or_exit(local.serve_command(tag, model_dir, port, list(secrets), cfg.get("endpoint.env")), secrets)
     except KeyboardInterrupt:
         pass  # Ctrl-C also reaches docker, which stops the container
 
@@ -446,7 +448,7 @@ def deploy(
             resource, resource, cfg.get("endpoint.instance", instance), cfg.get("endpoint.serverless"),
             cfg.get("endpoint.memory"), cfg.get("endpoint.concurrency"),
         )  # fmt: skip
-        model_req = cloud.model_request(resource, image_uri, model_s3, role)
+        model_req = cloud.model_request(resource, image_uri, model_s3, role, cfg.get("endpoint.env"))
         if dry_run:
             action = "update" if cloud.find_endpoint(s, endpoint) else "create"
             emit_json({"command": "endpoints deploy", "dry_run": True, "endpoint": endpoint, "action": action,

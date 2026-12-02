@@ -93,3 +93,14 @@ def test_inspect_training_status_shows_the_detail_only_when_it_adds_something():
     running = dict(inspect_lines("training", {**base, "TrainingJobStatus": "InProgress", "SecondaryStatus": "Training"}, T0))
     assert failed["status"] == "Failed"
     assert running["status"] == "InProgress (Training)"
+
+
+def test_inspect_training_job_shows_env_names_not_values():
+    job = {
+        "TrainingJobName": "j", "TrainingJobStatus": "Completed", "CreationTime": T0, "TrainingEndTime": T0,
+        "ResourceConfig": {"InstanceType": "ml.m5.large", "InstanceCount": 1},
+        "AlgorithmSpecification": {"TrainingImage": "img"},
+        "InputDataConfig": [{"DataSource": {"S3DataSource": {"S3Uri": "s3://b/in"}}}],
+        "Environment": {"TOKEN": "secret", "OMP_NUM_THREADS": "4"},
+    }  # fmt: skip
+    assert dict(inspect_lines("training", job, T0))["env"] == "OMP_NUM_THREADS, TOKEN"

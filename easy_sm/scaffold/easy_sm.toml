@@ -15,6 +15,7 @@ instance = "ml.m5.large"
 # input = "s3://my-bucket/__APP_NAME__/data"      # default: s3://sagemaker-<region>-<account>/__APP_NAME__/data
 # output = "s3://my-bucket/__APP_NAME__/models"   # default: s3://sagemaker-<region>-<account>/__APP_NAME__/models
 # timeout = "24h"
+# env = { OMP_NUM_THREADS = "4" }                 # environment variables of the training container
 
 [run]
 instance = "ml.t3.medium"
@@ -29,3 +30,4 @@ instance = "ml.m5.large"
 # serverless = true
 # memory = 2048
 # concurrency = 5
+# env = { SAGEMAKER_MODEL_SERVER_WORKERS = "1" }  # default: one worker (one model copy) per CPU
