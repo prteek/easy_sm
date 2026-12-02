@@ -36,7 +36,11 @@ PROJECT: easy_sm
     in memory; one copy per host CPU risks slow cold starts or running out of memory.
     Effect: local container (Docker VM with 8 CPUs): 8 workers by default -> 1 with
     endpoint.env SAGEMAKER_MODEL_SERVER_WORKERS = "1". os.cpu_count() and
-    os.process_cpu_count() in the container both report 8. On a serverless endpoint: not measured.
+    os.process_cpu_count() in the container both report 8. Serverless endpoint, 2048 MB, eu-west-1:
+    os.cpu_count() = os.process_cpu_count() = 2 -> 2 workers, 2 model copies. 4096 MB (the
+    migrating endpoint's size): not measured. Same check: a CSV row -> 200 "600,700,800"; a bad
+    row -> boto3 ModelError "Received client error (400)" with the {"errors": [...]} body.
+    Endpoint, config and model deleted after.
 
   CHANGE: train.env and endpoint.env settings
     Before, only run.env reached a container; training jobs and models were sent no Environment.
