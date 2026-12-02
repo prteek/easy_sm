@@ -49,6 +49,16 @@ PROJECT: easy_sm
     counts or log levels.
     Effect: 142 -> 158 tests.
 
+  DECISION: release notes from CHANGELOG.md
+    GitHub releases said only the version, a PyPI link and a commit-history link, so a break
+    (like 2.1.0's status_code) had nowhere to go. Now CHANGELOG.md, written by hand in the commit
+    that bumps the version, holds one section per release; publish.yml uses it as the release's
+    notes and stops before PyPI if it is missing. A test fails if the current __version__ has no
+    section, and tags come only after CI is green, so no version ships without notes.
+    Rejected: GitHub's generated notes (PR titles only, misses direct commits, can't flag a
+    break); towncrier-style fragments (a file per change and a dev dependency, for a one-person
+    project). Backfilled 2.0.0, 2.0.1 and 2.0.2. 158 -> 164 tests.
+
   DECISION: not needed for the 1.x migration (checked)
     Human version tags (content-hash tags and timestamped job names are enough); a volume size
     setting (30 GB is ample); a data handoff command (run.output = train.input, locally
