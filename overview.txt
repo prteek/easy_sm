@@ -1,0 +1,49 @@
+PROJECT: easy_sm
+
+MISSION:
+  Prototype SageMaker training, jobs and endpoints locally with Docker, then run the same
+  commands in the cloud. For Python users who want SageMaker without its SDK or boilerplate.
+
+OBJECTIVES:
+  1. Local == cloud:   the same command runs in local Docker (--local) and on SageMaker. Target: TBD
+  2. Minimal:          runtime dependencies stay at 2 (typer, boto3)
+  3. Correct:          all tests pass in CI; AWS behaviour checked on a real account. Target: TBD
+
+CURRENT BASELINE:  (set 2026-11-04)
+  Release:        2.0.2 on main and PyPI (2.0.0 rewrite, 2.0.1 adds easy_sm dockerfile)
+  Tests:          131 passing on main
+  Runtime deps:   2 (typer, boto3)
+  Sample image:   first build 19 s, rebuild 0.14 s, 176 MB
+  Cloud timings:  training job about 2 min incl. 170 MB push; deploy --latest 2 min 18 s
+  Real-account:   every command run by Claude; user's own run of the README examples not done
+
+CURRENT BOTTLENECK:
+  A 1.x production endpoint can't migrate to 2.x: its callers expect CSV responses and HTTP 400
+  with an error list on a contract breach, and 2.0.2 answers only JSON and turns every Handler
+  error into a 500. Evidence: 0 of 1 known 1.x production endpoints can migrate without changing
+  their callers.
+
+CURRENT STRATEGY:
+  Keep AWS and Docker calls thin: pure functions build each request and are tested without
+  mocks; the call that sends it is checked by running the workflow against a real account.
+
+OUT OF SCOPE:
+  Backward compatibility with 1.x. Scheduling (use an external scheduler or CI cron).
+  Arbitrary --image and remote builds (deferred). requirements.txt (uv only). SageMaker SDK.
+
+MEASUREMENTS:
+  Tests:          number passing in ".venv/bin/pytest -q" on main
+  Runtime deps:   entries in [project] dependencies of pyproject.toml
+  Build time:     wall time of "easy_sm build" on the init sample project (first, then repeat)
+  Real-account:   README examples run end to end against an AWS account, by hand
+
+SYSTEM:
+  easy_sm.toml -> config -> image build -> ECR push -> train/run job -> model -> deploy -> invoke
+  cli        easy_sm/__main__.py   Typer; wires the components; stdout data, stderr messages
+  config     easy_sm/config.py     easy_sm.toml (stdlib tomllib); env AWS_REGION, SAGEMAKER_ROLE
+  init       easy_sm/init.py       copies easy_sm/scaffold/ (src/train.py, src/predict.py, data/)
+  image      easy_sm/image.py      docker CLI (linux/amd64), uv; hash of src/, uv.lock, runtime/
+  local      easy_sm/local.py      docker CLI; .easy_sm/ for model and output; creds from cloud.py
+  cloud      easy_sm/cloud.py      boto3 default credential chain: ECR, SageMaker, Logs, S3, STS
+  runtime    easy_sm/runtime/      inside the image; stdlib only, gunicorn; user code in src/
+  skill      easy_sm/skill.md      agent guide written by easy_sm skill; checked by a test

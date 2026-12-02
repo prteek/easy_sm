@@ -1,0 +1,478 @@
+PROJECT: easy_sm
+
+2026-12-02:
+  CHANGE: Handler can reject a request with a 4xx and answer in a format other than JSON
+    Raise any exception with an int status_code that Python's HTTPStatus knows as 4xx: the
+    response is that status, body = the exception's single dict/list argument, else
+    {"error": message}, always JSON, no traceback logged. Class attribute content_type
+    (e.g. "text/csv"): __call__ returns str (sent UTF-8) or bytes, sent with that header.
+    Why: a production 1.x endpoint answers CSV and returns 400 with an error list on a contract
+    breach; moving it to 2.x must not change its callers. A 5xx for a caller mistake also makes
+    callers retry and mixes their mistakes into the 5xx alarm.
+    Effect: 131 -> 142 tests. Real check in a local container: good CSV rows -> 200 text/csv;
+    a bad row -> 400 {"errors": [...]}, application/json, no traceback; invoke --local exits 1.
+    Theoretical break: a Handler that already let an exception with a 4xx status_code escape now
+    returns that status instead of 500. Released as 2.1.0 (minor).
+
+  DECISION: duck typing for the Handler's status and content type; nothing imported from easy_sm
+    Supersedes 2026-11-04 "Responses are always JSON" (runtime details). Rejected: exported
+    classes such as runtime.BadRequest (runtime is top-level only inside the image, so
+    predict.py would fail in the project's own pytest); a custom Dockerfile with the user's own
+    WSGI app (hands serving back to the user); monkey-patching make_app (private internals);
+    200 with errors in the JSON (changes the callers' contract). 4xx only, any code: 422 or 415
+    give callers nothing they act on differently from 400, so the project chooses.
+
+  DECISION: only 4xx codes that HTTPStatus knows count as client errors
+    The plan accepted any int 400-499; HTTPStatus(499).phrase raises ValueError, which would
+    have crashed the response outside the handler's try. Unknown codes such as 499 are a 500.
+    An error body that isn't JSON-serialisable is also a 500 with the reason in the logs.
+
+  FINDING: make_diagrams.py writes new random ids and seeds on every run
+    Regenerating changed all 20 diagrams although only 2 changed in content; the other 18 were
+    reverted by hand. Seeding the ids from the diagram's content would stop the churn.
+
+2026-11-04:
+  FINDING: 2.0.1 released
+    easy_sm 2.0.0 and 2.0.1 (adds easy_sm dockerfile) are on main, PyPI and the Pages site.
+    1.x exists only in git history and older PyPI versions. (migrated)
+
+  DECISION: easy_sm dockerfile prints only; --write dropped
+    Supersedes 2026-11-04 "easy_sm dockerfile [--write]", which saved ./Dockerfile with a rules
+    header and never overwrote. Now the command always prints the Dockerfile with a comment
+    header of rules; "> Dockerfile" saves it, "| diff - Dockerfile" compares after upgrades.
+    Why: --write duplicated ">" against the minimal-flags rule, and an overwritten Dockerfile is
+    recoverable from git. Released as 2.0.1. (migrated)
+
+  DECISION: easy_sm dockerfile [--write]
+    The generated Dockerfile is made in memory and deleted after the build, so customising it
+    meant copying it from docs. The command prints it; --write saves ./Dockerfile with a header
+    of rules (keep WORKDIR, COPY runtime/ and src/, gunicorn, ENTRYPOINT) and never overwrites.
+    Python CLI tools need no Dockerfile: uv add puts them in the image's venv. 131 tests.
+    (migrated)
+
+  DECISION: keep the Pages URL as a one-page site rendered from the README
+    Supersedes 2026-11-03 "delete all tests and docs; restart minimal", which dropped the MkDocs
+    site. scripts/build_pages.py and pages.yml render .github/README.md to one page with the same
+    pinned actions as the old docs workflow, in least-privilege jobs. The first deploy after the
+    v2 merge replaces the 1.x site at the same URL, so nothing has to be unpublished. (migrated)
+
+  FINDING: 2.0.0 released
+    easy_sm 2.0.0 (the hf-style rewrite) is on main, PyPI and the Pages site.
+    Not yet checked by the user: Claude ran every command against Docker and the personal AWS
+    account; the user's own run of the README examples is still open. (migrated)
+
+  DECISION: minimal execution role in the README
+    Trust sagemaker.amazonaws.com only (v2 never assumes the role, so the 1.x advice to trust the
+    user is dropped) plus six statements: ECR auth token, pull from the app's repository,
+    ListBucket on the default bucket, Get/PutObject on <app>/* in it, CloudWatch Logs under
+    /aws/sagemaker/*, PutMetricData. The 1.x advice to attach S3 and ECR FullAccess is dropped as
+    far broader than needed. Tested with a temporary role: training job, processing job with S3
+    in and out, endpoint deployed and invoked; role and endpoint deleted after. (migrated)
+
+  FINDING: v2 state before release
+    v2 steps 0 to 7b done on branch v2, local only, not pushed; main still held 1.4.0.
+    Every v2 command was run by Claude against Docker and the personal AWS account; the user's
+    own end-to-end run is open. Stale published docs: the 1.x Pages site still described 1.x.
+    (migrated)
+
+  FINDING: resources left in the personal AWS account by testing
+    ECR repo churn with test images; s3://sagemaker-eu-west-1-<account>/churn/ (data, models,
+    run output); churn models and endpoint configs; finished or stopped test jobs. All test
+    endpoints and the temporary IAM role were deleted. Unrelated endpoints mpg and mpgr have been
+    InService since 2024-12 and may be billing. (migrated)
+
+  FINDING: long-lived keys reach local containers
+    The personal profile uses long-lived IAM keys, which --local containers receive (one set,
+    read-only). SSO profiles would pass short-lived ones. (migrated)
+
+  DECISION: local containers get current AWS credentials by name only; no ~/.aws mount
+    Supersedes 2026-10-13 "~/.aws stays writable in local containers" (":ro" would crash SSO
+    users; proper fix was passing temporary credentials). train/run/serve --local resolve the
+    shell's credentials with boto3 (same chain as the AWS CLI, SSO refreshed first) and pass
+    AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN and the region. The docker
+    command holds only "-e NAME", so values never appear in argv, ps or --dry-run. No
+    credentials: nothing passed, local runs still work. Checked: STS from a local container
+    returned the personal account; ~/.aws absent. 127 tests. (migrated)
+
+  DECISION: agent-friendly additions
+    The CLI already suits agents (data on stdout, messages on stderr, exit codes, no prompts).
+    Added: --dry-run on train, run, push, endpoints deploy (runs read-only checks, prints the
+    exact request as JSON, never builds, pushes or starts anything); --format json where data is
+    shown, with errors as {"error", "code"} on stderr; easy_sm skill writes a packaged guide for
+    coding agents, and a test fails if a command is missing from it. Not adopted: jobs wait,
+    --tail, -q silencing builds, instance or timeout limits in config, extra --yes guards.
+    Checked: real dry runs started no job. 122 tests. (migrated)
+
+  DECISION: jobs and data commands
+    jobs ls merges training and processing jobs, newest first, keeping only names matching
+    <app>-YYYYMMDD-HHMMSS-<hash>. inspect, logs, cancel, artifacts take just the name (training
+    tried first). jobs logs prints lines on stdout (they are the data). inspect shows env var
+    names only (values can be sensitive). artifacts requires Completed: SageMaker records a model
+    path even for failed jobs. cancel refuses jobs not InProgress. data upload skips hidden
+    files and prints the S3 folder. Checked in the personal account. 114 tests. (migrated)
+
+  DECISION: deploy from a training job, implemented
+    Supersedes 2026-11-03 "deploy from a training job, not an S3 path" (chosen, not built).
+    endpoints deploy takes exactly one of --latest, --job JOB, --model S3. --latest picks the
+    newest Completed job whose name matches the app pattern exactly. Model and config names are
+    unique per deploy. Deploy waits and requires InService on the new config; old models and
+    configs are never deleted. delete NAME has no prompt; --delete-config also removes the
+    current config. Serverless: memory 1024-6144 in 1 GB steps, concurrency 1-200.
+    Checked: deploy --latest 2 min 18 s; update path kept the old config; serverless 2 GB deploy
+    about 7 min. 102 tests. (migrated)
+
+  DECISION: how projects survive upgrades
+    init's files are a starting point the user owns; easy_sm never modifies user files and has
+    no update-scripts. Runtime, generated Dockerfile and uv/gunicorn versions stay in the package
+    and reach projects on the next build through the image hash. The user contract changes only
+    in a major release, with the old form accepted for one major version. Retired config keys
+    get a targeted error (first: aws.profile). The scaffold pins easy_sm in the dev group so
+    uv.lock fixes the version for teammates and CI. (migrated)
+
+  DECISION: cloud jobs on boto3; credentials from boto3's default chain like the AWS CLI
+    No profile setting in easy_sm.toml (per person; a committed profile breaks CI). Passing
+    AWS_PROFILE explicitly was tried after boto3 picked .env keys for the wrong account, and
+    dropped the same day for CLI-identical behaviour; easy_sm env shows account and credential
+    source instead. push creates the ECR repo with immutable tags and skips existing tags. Job
+    names <app>-<YYYYMMDD-HHMMSS>-<hash>. Logs and status to stderr, job name on stdout; failure
+    exits 1 with FailureReason; Ctrl-C exits 130 and leaves the job running. Checked: training
+    job about 2 min incl. 170 MB push; --no-wait returned in about 1 s. 86 tests. (migrated)
+
+  DECISION: local loop
+    train --local mounts data/ read-only and .easy_sm/model and output where SageMaker puts
+    them, emptying the model folder first. run --local mounts data/ and .easy_sm/output at the
+    processing paths; each env var is its own -e argument; a mistyped .py fails before any
+    container starts. Container output to stderr; container exit code is easy_sm's (3 passed
+    through). serve --local runs in the foreground on 127.0.0.1; Ctrl-C leaves no container.
+    68 tests. (migrated)
+
+  DECISION: image contents and tag
+    image_files() lists every file the build uses (src/, pyproject.toml, uv.lock, runtime/,
+    Dockerfile); the 12-character tag hash and the build folder both come from it, so the tag
+    changes exactly when the image would. data/, easy_sm.toml and hidden files stay out. uv sync
+    runs before src/ is copied, so code-only edits rebuild fast. uv 0.11.1 and gunicorn 23.0.0
+    pinned. Checked (ARM Mac building linux/amd64): first build 19 s, repeat 0.14 s, image
+    176 MB. 57 tests. (migrated)
+
+  DECISION: runtime details
+    runtime/ is standard-library only (a test parses its imports) and uses relative imports.
+    Responses are always JSON; CSV requests reach the handler as rows of strings; a result that
+    isn't JSON-serialisable is a 500. The training failure file starts with a one-line summary
+    because FailureReason shows only the first 1024 characters. run replaces itself with the
+    command (execvp) so its exit code is the job's. 43 tests. (migrated)
+
+2026-11-03:
+  DECISION: runtime dependencies are only typer and boto3
+    Supersedes 2026-10-13 "SDK pinned to ==2.257.3" and "silence SDK logging before import": the
+    SageMaker SDK goes, since train already used boto3 and the rest needs only boto3 calls. Also
+    supersedes the same day's proposal to push with the docker Python SDK: it can't do docker
+    buildx --platform linux/amd64, so easy_sm calls the docker CLI with an argv list. Packaging
+    moved to one pyproject.toml (hatchling, version from easy_sm/__init__.py). 28 tests.
+    (migrated)
+
+  DECISION: build order for the rewrite
+    On a long-lived v2 branch, merged when the whole sample workflow works against a real
+    account. Steps: (0) clean slate, (1) config, init, env, (2) runtime, (3) image and build,
+    (4) local loop, (5) cloud jobs with log streaming, (6) endpoints, (7) jobs and data upload,
+    (8) README, CLAUDE.md, 2.0.0 release. Steps 1-4 need no AWS. (migrated)
+
+  DECISION: delete all tests and docs; restart minimal
+    Supersedes 2026-10-13 "mock AWS and Docker in Python tests" for 2.0. The 167 tests and the
+    MkDocs site describe 1.x. Start with a few plain pytest tests and no mocks of SageMaker,
+    boto3 or Docker: pure functions build each request and are tested; the one line that sends
+    it is checked by running the workflow against a real account. Docs restart as one README.
+    (migrated)
+
+  DECISION: 2.0 is a complete rewrite with no backward compatibility
+    Supersedes 2026-10-13 "don't break existing projects" for 2.0. Goal: the hf CLI's UX
+    (resource then action, main object positional, defaults over required flags). No aliases
+    for old commands or flags, no migration from {app}.json, no fallbacks for old layouts or
+    images. (migrated)
+
+  DECISION: CLI command stays easy_sm
+    es (clashes with a Unix shell and a Windows CLI) and esm were tried and dropped for
+    simplicity. One name for package, command, module and easy_sm.toml. (migrated)
+
+  DECISION: command tree (proposed)
+    init, env, build, push, train [--local], run [--local] cmd..., jobs ls|inspect|logs|cancel|
+    artifacts, endpoints ls|deploy|describe|invoke|delete|serve --local, data upload. Table
+    output by default, --format json and -q for pipes. (migrated)
+
+  DECISION: --local flag, not a local sub-app
+    "easy_sm train --local" then "easy_sm train" states the product's point and halves command
+    code and docs. Cloud-only flags are rejected with --local. (migrated)
+
+  DECISION: one flag vocabulary (proposed)
+    1.x reused -r, -e, -n for different things and had synonyms and two-letter short flags. New
+    set: --instance, --count, --env, --env-file, --timeout (replacing the hard-coded 24 h),
+    --no-wait, --local, -q, --format, -n; names follow hf jobs run. (migrated)
+
+  DECISION: easy_sm.toml, one app per folder
+    TOML allows comments and per-command sections, read with stdlib tomllib; only init writes
+    it. The fixed name removes -a, app-name auto-detection (broke on any other JSON file) and
+    app-name path validation. Kept out of pyproject.toml: AWS roles aren't package metadata.
+    (migrated)
+
+  DECISION: global --config option (proposed)
+    "easy_sm --config prod.toml train", defined once on the app callback; an escape hatch, so
+    being less discoverable is fine. (migrated)
+
+  DECISION: job and endpoint settings live in the config file; flags override per run
+    Lookup: flag -> env var -> easy_sm.toml -> built-in default. The file documents how the
+    project runs and deploys; "easy_sm train" needs no flags. Considered and dropped the same
+    day: hf-style runtime flags only, with config reduced to app name and AWS context.
+    (migrated)
+
+  DECISION: no process command; use run python script.py
+    process was a special case of run; run lets the script take arguments and passes the exit
+    code (local process exited 0 on failure). A pre-flight check that a python target exists
+    stops a typo from starting a cloud instance. train stays separate (different job type).
+    (migrated)
+
+  DECISION: no shell scripts in projects; docker driven from Python (proposed)
+    Copied scripts are the only reason update-scripts, the outdated-script guards and most
+    shell-quoting work exist. Building argv lists in Python removes all of them. (migrated)
+
+  DECISION: push via boto3, not push.sh (proposed)
+    push.sh needs the aws CLI and writes to the user's ~/.aws/config whenever a role is passed.
+    STS and ECR calls replace it; push's --external-id and --aws-profile flags go. (migrated)
+
+  DECISION: build and push implicitly, tagged by content hash
+    Job commands hash source, uv.lock, Dockerfile and runtime and build/push only if ECR lacks
+    that tag. Jobs can't silently run stale :latest code, and each job is pinned to an
+    immutable image, so docker_tag goes. build and push stay for CI and debugging. (migrated)
+
+  DECISION: uv for dependencies at build time, not at run time
+    Projects have pyproject.toml + uv.lock; the Dockerfile runs uv sync --frozen --no-dev, lock
+    copied before source. Removes requirements_dir (dev/prod covered by dependency groups) and
+    python_version. No requirements.txt support. (migrated)
+
+  DECISION: rejected or deferred image options
+    --image for arbitrary images: deferred (SageMaker pulls only from ECR). Remote builds:
+    deferred (would avoid amd64 emulation on Apple Silicon, but need CodeBuild, a role and S3
+    staging). No-image uv run style: rejected, the image is what guarantees local == cloud.
+    (migrated)
+
+  DECISION: user code is two functions; easy_sm ships the runtime
+    Borrowed from HF Inference Endpoints' handler. Users write train(input_dir, model_dir) and a
+    Handler(model_dir) with __call__(data). 1.x copied a 57-line Flask dev-server app and 60+
+    lines of argparse into each project, never updated. The runtime is copied in at build, serves
+    with gunicorn (/ping, /invocations), decodes JSON or CSV, and writes training exceptions to
+    the failure file. A custom Dockerfile with its own ENTRYPOINT is the escape hatch. (migrated)
+
+  DECISION: deploy from a training job, not an S3 path
+    The job record holds both the model artifact and, with content-hash tags, the exact image it
+    was trained with. 1.x took the image from config, so rebuilding after training silently
+    served the old model with new code. An S3 path is still accepted. (migrated)
+
+  DECISION: one invoke for local and cloud; serve --local in the foreground (proposed)
+    One smoke test works before and after deploy and in CI. Ctrl-C stops a local server, so
+    there's no stop command. (migrated)
+
+  DECISION: run takes the command directly (proposed)
+    No "--" in docs: "easy_sm run --local python clean.py --date 2026-11-01". "--" only when
+    the command starts with "-". A first argument ending in .py runs with python. (migrated)
+
+  DECISION: stream job logs while waiting
+    train and run follow the job's CloudWatch logs until it finishes, with one follower shared
+    with jobs logs -f. Logs to stderr so stdout keeps only the job name. Ctrl-C stops following,
+    not the job. Non-zero exit with FailureReason on failure. (migrated)
+
+  DECISION: no scheduling (rejected)
+    --schedule via EventBridge Scheduler needs a second IAM role, unique names per run, a
+    schedules command group and failure alerts. Use an external scheduler, e.g. a CI cron
+    running "easy_sm train && easy_sm endpoints deploy ep --latest". (migrated)
+
+  DECISION: sample workflow
+    init, env, train --local, run --local, endpoints serve/invoke --local, data upload, train,
+    run --instance ... dbt build, jobs ls/logs/cancel, endpoints deploy --latest, invoke, ls,
+    delete --delete-config, jobs ls --format json | jq. (migrated)
+
+2026-10-15:
+  DECISION: deploys always wait and verify the new config; no --no-wait
+    deploy and deploy-serverless wait for InService, then exit 1 unless the endpoint is
+    InService on the new config (a failed update rolls back and also ends InService). Before,
+    the command returned as soon as the update started and CI smoke-tested the old model.
+    (migrated)
+
+  DECISION: keep create-or-update, no separate update-endpoint
+    Callers run one command whether or not the endpoint exists; splitting wouldn't change the
+    wait/verify logic. A rollback command is a different operation, possible later. (migrated)
+
+  DECISION: easy_sm never deletes resources on its own; cleanup is the user's job
+    Updates deleted the previous config right after update_endpoint; when the new model crashed,
+    SageMaker rolled back to the deleted config and the endpoint could no longer be updated
+    (incident 2026-10-15; the delete came one second after the update). Config names are unique
+    per deploy, so keeping them never collides; the cost is that configs and models accumulate.
+    (migrated)
+
+2026-10-13:
+  FINDING: PyPI token revoked
+    Old PYPI_TOKEN revoked and the repo secret deleted, so old-branch workflows can't publish.
+    Clears the earlier half-finished state. (migrated)
+
+  FINDING: Trusted Publishing half-finished; first Dependabot PR unreviewed
+    Publishing uses Trusted Publishing (verified on 1.3.1), but the old PYPI_TOKEN was still
+    valid and still a repo secret. The first Dependabot PR bumps all 8 actions by a major
+    version. (migrated)
+
+  CHANGE: summary.md trimmed to what tools can't show
+    Kept: blocked, untested, risks, misleading docs, local-only work. Version, open PRs and CI
+    are one command away, and duplicated todos drift. (migrated)
+
+  FINDING: 1.3.0 released
+    Adds run / local run and the local-script security fixes (local process --env can't inject
+    docker flags; local deploy binds 127.0.0.1). CI green: 160 tests, mypy, ruff, doc
+    validation. run checked in local Docker only, never on SageMaker. (migrated)
+
+  FINDING: release hardening blocked on PyPI login
+    Trusted Publishing and SHA-pinned actions passed tests but waited on adding the trusted
+    publisher on pypi.org; PyPI login was failing. The pypi environment (v* tags only) existed.
+    (migrated)
+
+  FINDING: open risks and doc gaps
+    An image built before 1.3.0 starts the model server on run and bills until the 24 h
+    timeout; local containers get a writable ~/.aws; push.sh edits ~/.aws/config permanently.
+    User docs describe a non-existent --docker-tag; validate_docs.py compares no flags. Branch
+    docs/project-docs is local only, by choice. (migrated)
+
+  DECISION: three project docs at the repo root, no README
+    Supersedes 2026-10-13 "project docs at the repo root" (README, summary, decisions,
+    todolist). A root README repo map duplicated CLAUDE.md's structure map and would be mistaken
+    for the user guide (.github/README.md). (migrated)
+
+  DECISION: project docs at the repo root
+    README.md, summary.md, decisions.md, todolist.txt at the root. A root README doesn't change
+    GitHub's landing page (.github/README.md wins) or PyPI. (migrated)
+
+  DECISION: don't break existing projects
+    Template scripts are copied into projects and executor.sh is baked into the image, so a fix
+    reaches users only after update-scripts plus rebuild. New behaviour checks for outdated
+    copies and stops with instructions instead of changing silently. (migrated)
+
+  DECISION: Unix-style CLI
+    Cloud commands at the top level, app name auto-detected from the single *.json, IAM role
+    from SAGEMAKER_ROLE, output is only the data so commands pipe into each other. (migrated)
+
+  DECISION: Typer, not Click
+    Options declared with Annotated type hints; Click groups became Typer sub-apps. (migrated)
+
+  DECISION: no cloud_app
+    It was never registered; cloud commands are plain functions in __main__.py. --help for all
+    14 commands identical before and after removal. (migrated)
+
+  DECISION: image tag from config, not a CLI flag
+    docker_tag lives in {app_name}.json so each app or model version can use its own tag; the
+    global --docker-tag option was removed (user docs still mentioned it). (migrated)
+
+  DECISION: wait by default, --no-wait to opt out
+    train, process and run wait for the job; reverses the earlier fire-and-forget behaviour,
+    which returned an S3 path before the job had finished. (migrated)
+
+  DECISION: short flags don't collide within a command
+    -c is always instance count; serverless max concurrency became -mc. (migrated)
+
+  DECISION: requirements_dir kept
+    Renaming it to requirements_file_name was tried and reverted the same day: requirements can
+    live in different folders per scenario (dev vs prod), so config points at a location.
+    (migrated)
+
+  DECISION: generic run instead of make
+    make was removed to simplify the project and focus on Python; run runs any command through
+    the same processing-job path, from easy_sm_base/processing/ like process. (migrated)
+
+  DECISION: exec "$@" in executor.sh, not sh -c "$*"
+    Arguments reach the tool unchanged. Checked: with sh -c, python -c 'print("a b")' is a
+    syntax error and 'x; echo INJECTED' runs a second command. exec makes the tool PID 1, so
+    its exit code fails the job. (migrated)
+
+  DECISION: trailing arguments after --, not a --command flag
+    A string flag needs re-splitting and nested quoting and goes against docker run / uv run
+    convention. A command held in one string can use -- sh -c "$CMD". (migrated)
+
+  DECISION: option parsing stops at the command
+    Without it, "easy_sm run -e ml.m5.large -n job dbt run -e prod" silently submitted instance
+    type prod. easy_sm options come before the command. (migrated)
+
+  DECISION: guard against outdated projects; executor.sh still serves on unknown arguments
+    An image from an old executor.sh falls through to the model server on run and runs until
+    the 24 h timeout; the guard checks only the local executor.sh. Risk accepted for 1.3.0. A
+    strict fallback was dropped: it can't help old images and hosting relies on the serve path.
+    (migrated)
+
+  DECISION: local run returns the command's exit code
+    So it works in CI. Other local commands still exit 0 on failure, to avoid breaking users.
+    (migrated)
+
+  DECISION: env vars passed as separate arguments
+    process_local.sh joined --env values and expanded them unquoted; checked that
+    MSG=hi --privileged -v /:/host became real docker flags. Now each KEY=VALUE is one argument.
+    (migrated)
+
+  DECISION: ~/.aws stays writable in local containers
+    ":ro" would crash SSO users: botocore writes the refreshed token to ~/.aws/sso/cache without
+    catching errors. Proper fix (passing temporary credentials) left open. (migrated)
+
+  DECISION: local deploy binds to 127.0.0.1
+    Previously published on all interfaces; localhost URLs unchanged. (migrated)
+
+  DECISION: no secrets in config or job definitions; app name validated
+    Credentials removed from {app}.json in favour of boto3's chain; --env values and run
+    arguments are stored in plain text in the job. App name limited to alphanumeric, - and _ to
+    block path traversal; scripts installed 0o755, not 0o777. (migrated)
+
+  DECISION: PyPI Trusted Publishing, pypi environment limited to v* tags
+    Replaces the long-lived PYPI_TOKEN. No required reviewer or tag ruleset: solo repo.
+    Verified on 1.3.1 (CI-only patch release, so the old token stayed a fallback until proven):
+    published with no stored token, attestations for both files. (migrated)
+
+  DECISION: least-privilege publish jobs; releases only from tags
+    build (read) / publish (id-token: write only) / release (contents: write), default
+    permissions {}. workflow_dispatch removed from publish: it let anyone with write access
+    publish from any branch. (migrated)
+
+  DECISION: actions pinned to commit SHAs; Dependabot keeps them current
+    Pins are the versions the floating tags resolved to that day, so no behaviour change.
+    Dependabot PRs are reviewed, not auto-merged: its first PR was all major bumps. (migrated)
+
+  DECISION: SageMaker SDK pinned to ==2.257.3
+    After <3.0.0, a move to v3 and a relaxed >=2.243.0, pinned exactly. Reason not recorded
+    beyond "stability". (migrated)
+
+  DECISION: unique endpoint config per deploy
+    A fixed {endpoint}-config name made redeploys fail with "already existing endpoint
+    configuration"; old configs cleaned up best-effort. (migrated)
+
+  DECISION: silence SDK logging before import
+    The SDK logs at import time and honours only a level set beforehand; otherwise it pollutes
+    pipe-friendly output. (migrated)
+
+  DECISION: tests on every push, publish only on v* tags; tag only after CI passes on main
+    A PyPI version can't be re-uploaded. Paid off on 1.3.0: the first main run failed on an
+    ANSI-sensitive test, fixed before tagging. (migrated)
+
+  DECISION: minor version for features, patch for fixes
+    env vars -> 1.1.0, docker_tag -> 1.2.0, run -> 1.3.0. (migrated)
+
+  DECISION: Python >=3.13
+    3.14 was tried and dropped because of pydantic problems on the 3.14 release candidate.
+    (migrated)
+
+  DECISION: pinned ruff==0.16.2
+    An unpinned ruff in CI picked up new default rules and broke the build with no code change.
+    (migrated)
+
+  DECISION: mypy warn_return_any = False
+    boto3 and SageMaker SDK calls return Any (no stubs). (migrated)
+
+  DECISION: mock AWS and Docker in Python tests; run shell scripts for real
+    Shell scripts run with a fake docker that records its arguments; each new script test was
+    checked to fail against the old script. (migrated)
+
+  DECISION: test against coloured output
+    Rich splits flags with ANSI codes when colour is on (GitHub Actions), so tests strip ANSI
+    before matching. Reproduce with FORCE_COLOR=1. (migrated)
+
+  DECISION: docs describe only what the code does
+    Unsupported features (hyperparameters, --tags) removed; validate_docs.py and a pre-commit
+    hook guard drift. Known gap: it compares no flags. (migrated)
