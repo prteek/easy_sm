@@ -47,14 +47,24 @@ def docker_run(passed: Sequence[str] = ()) -> list[str]:
     return args
 
 
+def env_args(env: dict[str, str]) -> list[str]:
+    """{"A": "1"} → ["-e", "A=1"]: one argument each, so a value can't become a docker flag."""
+    args: list[str] = []
+    for key, value in env.items():
+        args += ["-e", f"{key}={value}"]
+    return args
+
+
 def train_command(
-    tag: str, data_dir: Path, model_dir: Path, output_dir: Path, passed: Sequence[str] = ()
+    tag: str, data_dir: Path, model_dir: Path, output_dir: Path, passed: Sequence[str] = (),
+    env: dict[str, str] | None = None,
 ) -> list[str]:
     return [
         *docker_run(passed),
         "-v", f"{data_dir.resolve()}:/opt/ml/input/data/training:ro",
         "-v", f"{model_dir.resolve()}:/opt/ml/model",
         "-v", f"{output_dir.resolve()}:/opt/ml/output",
+        *env_args(env or {}),
         tag, "train",
     ]  # fmt: skip
 
@@ -62,23 +72,23 @@ def train_command(
 def run_command(
     tag: str, data_dir: Path, output_dir: Path, env: dict[str, str], command: list[str], passed: Sequence[str] = ()
 ) -> list[str]:
-    env_args: list[str] = []
-    for key, value in env.items():
-        env_args += ["-e", f"{key}={value}"]  # one argument each: a value can't become a docker flag
     return [
         *docker_run(passed),
         "-v", f"{data_dir.resolve()}:/opt/ml/processing/input:ro",
         "-v", f"{output_dir.resolve()}:/opt/ml/processing/output",
-        *env_args,
+        *env_args(env),
         tag, "run", *command,
     ]  # fmt: skip
 
 
-def serve_command(tag: str, model_dir: Path, port: int, passed: Sequence[str] = ()) -> list[str]:
+def serve_command(
+    tag: str, model_dir: Path, port: int, passed: Sequence[str] = (), env: dict[str, str] | None = None
+) -> list[str]:
     return [
         *docker_run(passed),
         "-p", f"127.0.0.1:{port}:8080",  # reachable from this machine only
         "-v", f"{model_dir.resolve()}:/opt/ml/model:ro",
+        *env_args(env or {}),
         tag, "serve",
     ]  # fmt: skip
 

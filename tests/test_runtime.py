@@ -13,14 +13,14 @@ import pytest
 from easy_sm.init import create_project
 from easy_sm.runtime import load_from
 from easy_sm.runtime.run import build_command
-from easy_sm.runtime.serve import make_app
+from easy_sm.runtime.serve import make_app, worker_count
 from easy_sm.runtime.train import run_training
 
 RUNTIME_DIR = Path(__file__).parent.parent / "easy_sm" / "runtime"
 
 
-def call(app: Any, method: str, path: str, body: bytes = b"", content_type: str = "application/json"):
-    """Send one request to a WSGI app; return (status line, parsed JSON body)."""
+def call_raw(app: Any, method: str, path: str, body: bytes = b"", content_type: str = "application/json"):
+    """Send one request to a WSGI app; return (status line, headers as a dict, raw body)."""
     environ = {
         "REQUEST_METHOD": method,
         "PATH_INFO": path,
@@ -29,9 +29,40 @@ def call(app: Any, method: str, path: str, body: bytes = b"", content_type: str 
         "wsgi.input": io.BytesIO(body),
     }
     setup_testing_defaults(environ)
-    statuses: list[str] = []
-    response = app(environ, lambda status, headers: statuses.append(status))
-    return statuses[0], json.loads(b"".join(response))
+    started: list[tuple[str, dict[str, str]]] = []
+    response = app(environ, lambda status, headers: started.append((status, dict(headers))))
+    status, headers = started[0]
+    return status, headers, b"".join(response)
+
+
+def call(app: Any, method: str, path: str, body: bytes = b"", content_type: str = "application/json"):
+    """Send one request to a WSGI app; return (status line, parsed JSON body)."""
+    status, _, raw = call_raw(app, method, path, body, content_type)
+    return status, json.loads(raw)
+
+
+def raising(error: Exception):
+    """A handler that always raises this error."""
+
+    def handler(data):
+        raise error
+
+    return handler
+
+
+def answering(content_type: str, result: Any):
+    """A handler with a content_type attribute that always returns this result."""
+
+    class Handler:
+        def __call__(self, data):
+            return result
+
+    Handler.content_type = content_type  # type: ignore[attr-defined]
+    return Handler()
+
+
+class ContractError(ValueError):
+    status_code = 400
 
 
 @pytest.fixture
@@ -105,11 +136,90 @@ def test_result_that_is_not_json_is_a_500(capsys):
     assert "not JSON serializable" in capsys.readouterr().err
 
 
+def test_exception_with_a_4xx_status_code_returns_that_status_and_its_dict():
+    class Invalid(Exception):
+        status_code = 422
+
+    status, body = call(make_app(raising(Invalid({"errors": ["row 1: too big"]}))), "POST", "/invocations", b"{}")
+    assert (status, body) == ("422 Unprocessable Content", {"errors": ["row 1: too big"]})
+
+
+def test_client_error_with_a_message_returns_it_as_error():
+    status, body = call(make_app(raising(ContractError("need 3 fields"))), "POST", "/invocations", b"{}")
+    assert (status, body) == ("400 Bad Request", {"error": "need 3 fields"})
+
+
+@pytest.mark.parametrize("code", [503, "400", True, 499])  # not 4xx, a string, a bool, unknown to HTTPStatus
+def test_status_code_that_is_not_a_known_4xx_int_is_still_a_500(code):
+    error = Exception("boom")
+    error.status_code = code  # type: ignore[attr-defined]
+    assert call(make_app(raising(error)), "POST", "/invocations", b"{}")[0] == "500 Internal Server Error"
+
+
+def test_client_error_prints_no_traceback(capsys):
+    call(make_app(raising(ContractError("bad"))), "POST", "/invocations", b"{}")
+    assert capsys.readouterr().err == ""
+
+
+def test_client_error_body_that_is_not_json_is_a_500(capsys):
+    status, _ = call(make_app(raising(ContractError({"rows": {1, 2}}))), "POST", "/invocations", b"{}")
+    assert status == "500 Internal Server Error"
+    assert "not JSON serializable" in capsys.readouterr().err
+
+
+def test_csv_content_type_sends_the_returned_string_as_is():
+    app = make_app(answering("text/csv", "1.0,2.0,3.0\n4.0,5.0,6.0"))
+    status, headers, body = call_raw(app, "POST", "/invocations", b"1,2\n", "text/csv")
+    assert (status, headers["Content-Type"], body) == ("200 OK", "text/csv", b"1.0,2.0,3.0\n4.0,5.0,6.0")
+
+
+def test_bytes_are_sent_unchanged():
+    app = make_app(answering("application/octet-stream", b"\x00\xff"))
+    assert call_raw(app, "POST", "/invocations", b"{}")[2] == b"\x00\xff"
+
+
+def test_non_json_content_type_with_a_result_that_is_not_str_or_bytes_is_a_500(capsys):
+    status, _ = call(make_app(answering("text/csv", [1, 2])), "POST", "/invocations", b"{}")
+    assert status == "500 Internal Server Error"
+    assert "must return str or bytes, not list" in capsys.readouterr().err
+
+
+def test_client_error_from_a_csv_handler_is_still_json():
+    class CsvHandler:
+        content_type = "text/csv"
+
+        def __call__(self, data):
+            raise ContractError({"errors": ["row 1: bad"]})
+
+    status, headers, body = call_raw(make_app(CsvHandler()), "POST", "/invocations", b"1\n", "text/csv")
+    assert (status, headers["Content-Type"], json.loads(body)) == (
+        "400 Bad Request", "application/json", {"errors": ["row 1: bad"]}
+    )
+
+
 def test_sample_project_trains_then_serves(project):
     run_training(project / "src", project / "data", project / "model", project / "failure")
     handler = load_from(project / "src", "predict.py", "Handler")(str(project / "model"))
     status, body = call(make_app(handler), "POST", "/invocations", b'{"inputs": [[1], [2]]}')
     assert (status, body) == ("200 OK", [5.05, 5.05])
+
+
+def test_one_worker_per_cpu_by_default():
+    assert worker_count({}, 8) == 8
+
+
+def test_sagemaker_model_server_workers_sets_the_worker_count():
+    assert worker_count({"SAGEMAKER_MODEL_SERVER_WORKERS": "2"}, 8) == 2
+
+
+def test_unknown_cpu_count_gives_one_worker():
+    assert worker_count({}, None) == 1
+
+
+@pytest.mark.parametrize("bad", ["0", "-1", "two"])
+def test_worker_count_that_is_not_a_whole_number_of_one_or_more_is_an_error(bad):
+    with pytest.raises(ValueError, match="SAGEMAKER_MODEL_SERVER_WORKERS"):
+        worker_count({"SAGEMAKER_MODEL_SERVER_WORKERS": bad}, 8)
 
 
 # --- run ---

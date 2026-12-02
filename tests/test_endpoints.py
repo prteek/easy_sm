@@ -48,6 +48,14 @@ def test_model_points_at_the_jobs_image_and_model_tarball():
     assert request["PrimaryContainer"] == {"Image": "acct.dkr.ecr/churn:abc", "ModelDataUrl": "s3://b/model.tar.gz"}
 
 
+def test_model_has_environment_only_when_env_is_given():
+    assert "Environment" not in model_request("m", "img", "s3://b/model.tar.gz", "role", {})["PrimaryContainer"]
+    container = model_request("m", "img", "s3://b/model.tar.gz", "role", {"SAGEMAKER_MODEL_SERVER_WORKERS": "1"})[
+        "PrimaryContainer"
+    ]
+    assert container["Environment"] == {"SAGEMAKER_MODEL_SERVER_WORKERS": "1"}
+
+
 def test_instance_config_has_one_instance():
     variant = endpoint_config_request("c", "m", "ml.m5.large", False, 2048, 5)["ProductionVariants"][0]
     assert variant["InstanceType"] == "ml.m5.large" and variant["InitialInstanceCount"] == 1
@@ -91,6 +99,16 @@ def test_describe_shows_serverless_size():
         "model": {"PrimaryContainer": {"Image": "img", "ModelDataUrl": "s3://m"}},
     }  # fmt: skip
     assert ("size", "serverless, 2048 MB, max concurrency 5") in describe_lines(details)
+
+
+def test_describe_shows_env_names_not_values():
+    details = {
+        "endpoint": {"EndpointName": "e", "EndpointStatus": "InService", "EndpointConfigName": "c",
+                     "LastModifiedTime": WHEN},
+        "variant": {"InstanceType": "ml.m5.large", "InitialInstanceCount": 1},
+        "model": {"PrimaryContainer": {"Image": "img", "Environment": {"TOKEN": "secret", "B": "1"}}},
+    }  # fmt: skip
+    assert dict(describe_lines(details))["env"] == "B, TOKEN"
 
 
 def test_deploy_needs_exactly_one_source():

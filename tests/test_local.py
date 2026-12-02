@@ -37,6 +37,12 @@ def test_train_mounts_folders_where_sagemaker_puts_them():
     assert "linux/amd64" in command
 
 
+def test_train_env_goes_to_the_container_as_one_argument_each():
+    command = train_command("churn:abc", DATA, MODEL, OUTPUT, env={"OMP_NUM_THREADS": "4"})
+    i = command.index("OMP_NUM_THREADS=4")
+    assert command[i - 1] == "-e" and command[-2:] == ["churn:abc", "train"]
+
+
 # --- run ---
 
 
@@ -75,6 +81,11 @@ def test_serve_is_reachable_from_this_machine_only():
     command = serve_command("churn:abc", MODEL, 8765)
     assert command[command.index("-p") + 1] == "127.0.0.1:8765:8080"
     assert "/p/.easy_sm/model:/opt/ml/model:ro" in mounts(command)
+
+
+def test_serve_env_goes_to_the_container():
+    command = serve_command("churn:abc", MODEL, 8080, env={"SAGEMAKER_MODEL_SERVER_WORKERS": "1"})
+    assert command[command.index("SAGEMAKER_MODEL_SERVER_WORKERS=1") - 1] == "-e"
 
 
 def test_request_body_from_text_or_file(tmp_path):

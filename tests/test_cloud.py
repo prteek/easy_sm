@@ -64,6 +64,13 @@ def test_training_request_puts_data_in_the_training_channel():
     assert request["StoppingCondition"] == {"MaxRuntimeInSeconds": 3600}
 
 
+def test_training_request_has_environment_only_when_env_is_given():
+    args = ("job", "img", "role", "ml.m5.large", 1, "s3://b/in", "s3://b/out", 3600)
+    assert "Environment" not in training_job_request(*args)
+    assert "Environment" not in training_job_request(*args, {})
+    assert training_job_request(*args, {"OMP_NUM_THREADS": "4"})["Environment"] == {"OMP_NUM_THREADS": "4"}
+
+
 def test_processing_request_passes_command_and_env_unchanged():
     request = processing_job_request(
         "job", "img", "role", "ml.t3.medium", ["dbt", "build", "-t", "prod"],

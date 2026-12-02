@@ -83,9 +83,10 @@ def parse_timeout(text: str) -> int:
 
 
 def training_job_request(
-    name: str, image: str, role: str, instance: str, count: int, input_s3: str, output_s3: str, timeout: int
+    name: str, image: str, role: str, instance: str, count: int, input_s3: str, output_s3: str, timeout: int,
+    env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    request: dict[str, Any] = {
         "TrainingJobName": name,
         "RoleArn": role,
         "AlgorithmSpecification": {"TrainingImage": image, "TrainingInputMode": "File"},
@@ -105,6 +106,9 @@ def training_job_request(
         "ResourceConfig": {"InstanceType": instance, "InstanceCount": count, "VolumeSizeInGB": 30},
         "StoppingCondition": {"MaxRuntimeInSeconds": timeout},
     }
+    if env:
+        request["Environment"] = env
+    return request
 
 
 def processing_job_request(
@@ -335,13 +339,14 @@ def resource_name(endpoint: str, image_hash: str, now: datetime) -> str:
     return endpoint[: JOB_NAME_MAX - len(suffix)] + suffix
 
 
-def model_request(name: str, image: str, model_s3: str, role: str) -> dict[str, Any]:
-    return {
-        "ModelName": name,
-        "ExecutionRoleArn": role,
-        # SageMaker unpacks model.tar.gz into /opt/ml/model, where Handler(model_dir) reads it
-        "PrimaryContainer": {"Image": image, "ModelDataUrl": model_s3},
-    }
+def model_request(
+    name: str, image: str, model_s3: str, role: str, env: dict[str, str] | None = None
+) -> dict[str, Any]:
+    # SageMaker unpacks model.tar.gz into /opt/ml/model, where Handler(model_dir) reads it
+    container: dict[str, Any] = {"Image": image, "ModelDataUrl": model_s3}
+    if env:
+        container["Environment"] = env
+    return {"ModelName": name, "ExecutionRoleArn": role, "PrimaryContainer": container}
 
 
 def endpoint_config_request(
@@ -479,6 +484,7 @@ def describe_lines(details: dict[str, Any]) -> list[tuple[str, str]]:
         ("size", size),
         ("model data", model["PrimaryContainer"].get("ModelDataUrl", "-")),
         ("image", model["PrimaryContainer"]["Image"]),
+        ("env", ", ".join(sorted(model["PrimaryContainer"].get("Environment", {}))) or "-"),
         ("updated", f"{desc['LastModifiedTime']:%Y-%m-%d %H:%M:%S}"),
     ]
     if desc.get("FailureReason"):
@@ -540,6 +546,7 @@ def inspect_lines(kind: str, job: dict[str, Any], now_: datetime) -> list[tuple[
                        if job.get("SecondaryStatus") not in (None, job["TrainingJobStatus"]) else "")),
             ("instance", f"{resources['InstanceType']} × {resources['InstanceCount']}"),
             ("image", job["AlgorithmSpecification"]["TrainingImage"]),
+            ("env", ", ".join(sorted(job.get("Environment", {}))) or "-"),
             ("input", job["InputDataConfig"][0]["DataSource"]["S3DataSource"]["S3Uri"]),
             ("model", job.get("ModelArtifacts", {}).get("S3ModelArtifacts", "-")),
         ]  # fmt: skip

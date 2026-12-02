@@ -72,6 +72,12 @@ def test_wrong_type_is_an_error(tmp_path):
         load(write(tmp_path, 'app_name = "churn"\n[train]\ncount = "2"\n'))
 
 
+@pytest.mark.parametrize("section", ["run", "train", "endpoint"])
+def test_env_values_must_be_strings_in_every_section(tmp_path, section):
+    with pytest.raises(ConfigError, match=f"{section}.env values must be strings"):
+        load(write(tmp_path, f'app_name = "churn"\n[{section}]\nenv = {{ WORKERS = 1 }}\n'))
+
+
 def test_invalid_toml_is_an_error(tmp_path):
     with pytest.raises(ConfigError):
         load(write(tmp_path, 'app_name = "churn\n'))
