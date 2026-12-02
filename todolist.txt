@@ -1,5 +1,5 @@
 NOW:
-  ☐ 2.1.0: Handler can raise a 4xx (status_code) and answer non-JSON (content_type) @dev
+  ☐ 2.2.0: Handler declares the request types it accepts (accepts) @dev
 
 HYPOTHESES:
 
@@ -11,6 +11,7 @@ BACKLOG:
   ☐ Delete merged branches (new ones are deleted on merge): local v2, docs/cli-redesign, docs/project-docs, docs/post-release-2.0.0, feat/run-command, chore/secure-release; remote v2, docs/project-docs, docs/post-release-2.0.0, chore/secure-release @me
 
 Archive:
+  ✔ 2.1.0: Handler 4xx (status_code), non-JSON answers (content_type), worker count, train/endpoint env, release notes (released; rental AVM test endpoint 49 of 50, the miss a JSON list scored instead of 400) @done(26-12-02)
   ✔ Merged the post-release docs PR (dockerfile in diagrams) and a Dependabot PR (setup-python, pypi-publish bumps) @done(26-11-04 16:35)
   ✔ Released 2.0.1: `easy_sm dockerfile` prints the generated Dockerfile with a header of rules; `> Dockerfile` customises it (a `--write` flag was added and dropped the same day). CI green on the release commit, tag v2.0.1 published to PyPI (wheel + sdist) and GitHub release @done(26-11-04)
   ✔ Released 2.0.0: the v2 PR merged (CI green after fixing `env` with no AWS credentials), tag v2.0.0 published to PyPI by Trusted Publishing (wheel + sdist), GitHub release created; fresh `uvx easy_sm==2.0.0` project ran init, uv lock (resolves the easy_sm>=2.0.0 dev pin) and train --local @done(26-11-04)

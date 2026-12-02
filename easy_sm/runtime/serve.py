@@ -19,6 +19,7 @@ from . import MODEL_DIR, SRC_DIR, load_from
 WSGIApp = Callable[[dict[str, Any], Callable[..., Any]], Iterable[bytes]]
 
 JSON = "application/json"
+DECODABLE = (JSON, "text/csv")  # the request types decode() understands
 CLIENT_ERRORS = {s.value for s in HTTPStatus if 400 <= s.value <= 499}  # the 4xx codes Python knows
 PREDICTION_FAILED = {"error": "prediction failed, see the endpoint logs"}
 
@@ -28,9 +29,11 @@ def make_app(handler: Callable[[Any], Any]) -> WSGIApp:
 
     A Handler may set `content_type` (e.g. "text/csv") to answer in that format: its result must
     then be str (sent as UTF-8) or bytes. It may raise an exception with an int `status_code`
-    in 4xx to reject the request with that status instead of a 500.
+    in 4xx to reject the request with that status instead of a 500. It may set `accepts`
+    (e.g. ("text/csv",)) to answer any other request type with 400 before decoding it.
     """
     out_type = getattr(handler, "content_type", JSON)
+    accepts = accepted_types(handler)  # a mistake here fails when the container starts
 
     def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> Iterable[bytes]:
         method, path = environ["REQUEST_METHOD"], environ["PATH_INFO"]
@@ -41,7 +44,11 @@ def make_app(handler: Callable[[Any], Any]) -> WSGIApp:
         if method == "POST" and path == "/invocations":  # one prediction request
             length = int(environ.get("CONTENT_LENGTH") or 0)
             body = environ["wsgi.input"].read(length)
-            content_type = (environ.get("CONTENT_TYPE") or "application/json").split(";")[0]
+            content_type = media_type(environ.get("CONTENT_TYPE"))
+            if accepts is not None and content_type not in accepts:
+                return respond_json(start_response, 400, {
+                    "error": f"unsupported content type '{content_type}', this endpoint accepts {', '.join(accepts)}"
+                })  # fmt: skip
             try:
                 data = decode(body, content_type)
             except ValueError as e:  # bad JSON or an unsupported content type
@@ -59,6 +66,28 @@ def make_app(handler: Callable[[Any], Any]) -> WSGIApp:
         return respond_json(start_response, 404, {"error": f"no route {method} {path}"})
 
     return app
+
+
+def accepted_types(handler: Any) -> tuple[str, ...] | None:
+    """The Handler's `accepts` as lower-case media types, or None to accept every decodable type."""
+    accepts = getattr(handler, "accepts", None)
+    if accepts is None:
+        return None
+    if isinstance(accepts, str):  # "text" in "text/csv" would be a substring match
+        raise TypeError(f"Handler.accepts must be a tuple such as ('{accepts}',), not a string")
+    if not all(isinstance(t, str) for t in accepts):
+        raise TypeError(f"Handler.accepts must hold media type strings, got {accepts!r}")
+    types = tuple(t.strip().lower() for t in accepts)
+    if not types:
+        raise ValueError("Handler.accepts is empty, so every request would be rejected")
+    if unknown := [t for t in types if t not in DECODABLE]:
+        raise ValueError(f"Handler.accepts has {unknown}; easy_sm can decode {', '.join(DECODABLE)}")
+    return types
+
+
+def media_type(header: str | None) -> str:
+    """'Text/CSV; charset=utf-8' → 'text/csv'. No header means JSON."""
+    return (header or JSON).split(";")[0].strip().lower()
 
 
 def decode(body: bytes, content_type: str) -> Any:

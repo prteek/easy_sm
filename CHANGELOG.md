@@ -2,6 +2,16 @@
 
 What changed in each release of easy_sm, newest first. The GitHub release for a version shows its section from this file.
 
+## 2.2.0 - 2026-12-02
+
+### Added
+
+- A Handler can limit the request types it takes with the class attribute `accepts`, a tuple such as `accepts = ("text/csv",)`. Any other type gets 400 with `{"error": "unsupported content type '<type>', this endpoint accepts text/csv"}` before the body is decoded, so the Handler isn't called. Without `accepts`, both `application/json` and `text/csv` reach the Handler, as before. A bare string, an empty tuple or a type easy_sm can't decode stops the container when it starts, with a message saying what to fix.
+
+### Changed
+
+- Request content types match ignoring case and parameters, as HTTP specifies: `Text/CSV; charset=utf-8` is `text/csv`. Before, a `Text/CSV` request got 400.
+
 ## 2.1.0 - 2026-12-02
 
 ### Added
