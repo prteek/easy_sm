@@ -35,7 +35,7 @@ TimeoutOption = Annotated[str | None, typer.Option("--timeout", help="Stop the j
 NoWaitFlag = Annotated[bool, typer.Option("--no-wait", help="Print the job name and return without waiting")]
 QuietFlag = Annotated[bool, typer.Option("--quiet", "-q", help="Wait without printing logs")]
 ModelOption = Annotated[
-    str | None, typer.Option("--model", help="Model from a [models.NAME] table in easy_sm.toml")
+    str | None, typer.Option("--model", help="Model from a \\[models.NAME] table in easy_sm.toml")
 ]
 DryRunFlag = Annotated[
     bool, typer.Option("--dry-run", help="Print what would be sent, as JSON, and change nothing")
@@ -286,7 +286,7 @@ def train(
 ) -> None:
     """Train a model: calls train() in src/train.py.
 
-    With --model NAME, [models.NAME] overrides [train] and the container gets EASY_SM_MODEL=NAME.
+    With --model NAME, \\[models.NAME] overrides \\[train] and the container gets EASY_SM_MODEL=NAME.
     On SageMaker, prints the job name and streams the logs. With --local, prints the model folder.
     """
     cfg = model_config(load_config(ctx), model)
@@ -427,10 +427,10 @@ def endpoint_name(cfg: Config, name: str | None) -> str:
 @endpoints.command()
 def deploy(
     ctx: typer.Context,
-    name: Annotated[str | None, typer.Argument(help="Endpoint name (default: [endpoint] name, then app_name)")] = None,
+    name: Annotated[str | None, typer.Argument(help="Endpoint name (default: \\[endpoint] name, then app_name)")] = None,
     latest: Annotated[bool, typer.Option("--latest", help="Deploy the newest completed training job")] = False,
     model: Annotated[
-        str | None, typer.Option("--model", help="Deploy the newest completed training job of [models.NAME]")
+        str | None, typer.Option("--model", help="Deploy the newest completed training job of \\[models.NAME]")
     ] = None,
     job: Annotated[str | None, typer.Option("--job", help="Deploy this training job's model and image")] = None,
     tarball: Annotated[
@@ -501,7 +501,7 @@ def deploy(
 @endpoints.command()
 def invoke(
     ctx: typer.Context,
-    name: Annotated[str | None, typer.Argument(help="Endpoint name (default: [endpoint] name, then app_name)")] = None,
+    name: Annotated[str | None, typer.Argument(help="Endpoint name (default: \\[endpoint] name, then app_name)")] = None,
     is_local: LocalFlag = False,
     data: Annotated[
         str, typer.Option("--data", "-d", help="Request body, or @file to send a file")
@@ -552,7 +552,7 @@ def list_endpoints(ctx: typer.Context, fmt: FormatOption = Format.table) -> None
 @endpoints.command()
 def describe(
     ctx: typer.Context,
-    name: Annotated[str | None, typer.Argument(help="Endpoint name (default: [endpoint] name, then app_name)")] = None,
+    name: Annotated[str | None, typer.Argument(help="Endpoint name (default: \\[endpoint] name, then app_name)")] = None,
     fmt: FormatOption = Format.table,
 ) -> None:
     """Show an endpoint's status, size, model data and image."""
@@ -647,7 +647,7 @@ def logs(
     name: JobArgument,
     follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep printing new lines until the job ends")] = False,
 ) -> None:
-    """Print a job's log lines (stdout), as [host] message."""
+    """Print a job's log lines (stdout), as \\[host] message."""
     s = session_or_exit(load_config(ctx))
     try:
         kind, _ = cloud.find_job(s, name)
