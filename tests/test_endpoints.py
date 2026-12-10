@@ -93,8 +93,8 @@ def test_describe_shows_serverless_size():
     details = {
         "endpoint": {"EndpointName": "e", "EndpointStatus": "InService", "EndpointConfigName": "c",
                      "LastModifiedTime": WHEN},
-        "variant": {"ServerlessConfig": {"MemorySizeInMB": 2048, "MaxConcurrency": 5}},
-        "model": {"PrimaryContainer": {"Image": "img", "ModelDataUrl": "s3://m"}},
+        "variants": [{"variant": {"ServerlessConfig": {"MemorySizeInMB": 2048, "MaxConcurrency": 5}},
+                      "model": {"PrimaryContainer": {"Image": "img", "ModelDataUrl": "s3://m"}}}],
     }  # fmt: skip
     assert ("size", "serverless, 2048 MB, max concurrency 5") in describe_lines(details)
 
@@ -103,8 +103,8 @@ def test_describe_shows_env_names_not_values():
     details = {
         "endpoint": {"EndpointName": "e", "EndpointStatus": "InService", "EndpointConfigName": "c",
                      "LastModifiedTime": WHEN},
-        "variant": {"InstanceType": "ml.m5.large", "InitialInstanceCount": 1},
-        "model": {"PrimaryContainer": {"Image": "img", "Environment": {"TOKEN": "secret", "B": "1"}}},
+        "variants": [{"variant": {"InstanceType": "ml.m5.large", "InitialInstanceCount": 1},
+                      "model": {"PrimaryContainer": {"Image": "img", "Environment": {"TOKEN": "secret", "B": "1"}}}}],
     }  # fmt: skip
     assert dict(describe_lines(details))["env"] == "B, TOKEN"
 

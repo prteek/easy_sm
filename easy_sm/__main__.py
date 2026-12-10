@@ -424,6 +424,57 @@ def endpoint_name(cfg: Config, name: str | None) -> str:
     return chosen
 
 
+def single_deploy(
+    cfg: Config, s: Any, endpoint: str, role: str, latest: bool, model: str | None, job: str | None,
+    tarball: str | None, instance: str | None, dry_run: bool,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    """(models, endpoint config, source) for one model: a job, the newest job, or an S3 tarball."""
+    if tarball:
+        cloud.check_s3_has_data(s, tarball, "Check the path; easy_sm jobs artifacts JOB prints a job's model")
+        if dry_run:
+            plan = image_plan(cfg, s, cloud.account_id(s))
+            image_uri, source = plan["uri"], {"tarball": tarball, "image": plan}
+        else:
+            image_uri, source = cloud.push(s, cloud.account_id(s), build_image(cfg)), {"tarball": tarball}
+        model_s3 = tarball
+    else:
+        if job:
+            source_job = job
+        elif model:
+            source_job = cloud.latest_model_job(s, cfg.get("app_name"), model)
+        else:
+            source_job = cloud.latest_job(s, cfg.get("app_name"))
+        model_s3, image_uri = cloud.job_source(s, source_job)
+        source = {"job": source_job}
+        typer.echo(f"Deploying {source_job}", err=True)
+    resource = cloud.resource_name(endpoint, cloud.image_hash_of(image_uri), cloud.now())
+    config = cloud.endpoint_config_request(
+        resource, resource, cfg.get("endpoint.instance", instance), cfg.get("endpoint.serverless"),
+        cfg.get("endpoint.memory"), cfg.get("endpoint.concurrency"),
+    )  # fmt: skip
+    return [cloud.model_request(resource, image_uri, model_s3, role, cfg.get("endpoint.env"))], config, source
+
+
+def variants_deploy(
+    cfg: Config, s: Any, endpoint: str, role: str, instance: str | None
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    """(models, endpoint config, source) for the [endpoint.variants] tables: one model per variant,
+    each from its job or its model's newest completed job."""
+    now = cloud.now()
+    models, variants, source = [], [], {}
+    for name, v in cfg.variants.items():
+        job = v.get("job") or cloud.latest_model_job(s, cfg.get("app_name"), v["model"])
+        model_s3, image_uri = cloud.job_source(s, job)
+        typer.echo(f"Variant {name}: {job}", err=True)
+        model_name = cloud.variant_model_name(endpoint, name, cloud.image_hash_of(image_uri), now)
+        models.append(cloud.model_request(model_name, image_uri, model_s3, role, cfg.get("endpoint.env")))
+        variants.append({"name": name, "model": model_name, "weight": v["weight"], "count": v["count"],
+                         "instance": v.get("instance") or cfg.get("endpoint.instance", instance)})  # fmt: skip
+        source[name] = {"job": job, "weight": v["weight"]}
+    config_name = cloud.resource_name(endpoint, cloud.image_hash_of(models[0]["PrimaryContainer"]["Image"]), now)
+    return models, cloud.variants_config_request(config_name, variants), source
+
+
 @endpoints.command()
 def deploy(
     ctx: typer.Context,
@@ -437,62 +488,110 @@ def deploy(
         str | None,
         typer.Option("--tarball", help="Deploy this S3 model.tar.gz with the CURRENT code (builds and pushes)"),
     ] = None,
+    variants: Annotated[
+        bool, typer.Option("--variants", help="Deploy the \\[endpoint.variants.NAME] tables: several models, weighted")
+    ] = False,
     instance: InstanceOption = None,
     dry_run: DryRunFlag = False,
 ) -> None:
-    """Deploy a model to a SageMaker endpoint, or update the endpoint if it exists.
+    """Deploy a model, or several weighted variants, to a SageMaker endpoint, or update the endpoint if it exists.
 
-    Prints the endpoint name once it is in service on the new model; exits 1 if it fails or rolls back.
+    Prints the endpoint name once it is in service on the new config; exits 1 if it fails or rolls back.
     """
-    if sum([latest, model is not None, job is not None, tarball is not None]) != 1:
-        fail("Choose exactly one of --latest, --model NAME, --job JOB or --tarball s3://.../model.tar.gz", 2)
+    if sum([latest, model is not None, job is not None, tarball is not None, variants]) != 1:
+        fail("Choose exactly one of --latest, --model NAME, --job JOB, --tarball S3 or --variants", 2)
     if model is not None and model.startswith("s3://"):
         fail(f"--model takes a model name from easy_sm.toml since 3.0; for an S3 file use: --tarball {model}")
     cfg = load_config(ctx)
     model_config(cfg, model)
+    if variants and not cfg.variants:
+        fail(f"No variants in {cfg.path.name}. Add one table per variant, e.g.\n"
+             '[endpoint.variants.control]\nmodel = "baseline"\nweight = 80')  # fmt: skip
+    if variants and cfg.get("endpoint.serverless"):
+        fail("--variants needs instances: set endpoint.serverless = false (serverless endpoints take one model)")
     endpoint = endpoint_name(cfg, name)
     role = cfg.get("aws.role")
     if not role:
         fail("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
     try:
         s = cloud.session(cfg)
-        source: dict[str, Any]
-        if tarball:
-            cloud.check_s3_has_data(s, tarball, "Check the path; easy_sm jobs artifacts JOB prints a job's model")
-            if dry_run:
-                plan = image_plan(cfg, s, cloud.account_id(s))
-                image_uri, source = plan["uri"], {"tarball": tarball, "image": plan}
-            else:
-                image_uri = cloud.push(s, cloud.account_id(s), build_image(cfg))
-            model_s3 = tarball
+        if variants:
+            models, config, source = variants_deploy(cfg, s, endpoint, role, instance)
         else:
-            if job:
-                source_job = job
-            elif model:
-                source_job = cloud.latest_model_job(s, cfg.get("app_name"), model)
-            else:
-                source_job = cloud.latest_job(s, cfg.get("app_name"))
-            model_s3, image_uri = cloud.job_source(s, source_job)
-            source = {"job": source_job}
-            typer.echo(f"Deploying {source_job}", err=True)
-        resource = cloud.resource_name(endpoint, cloud.image_hash_of(image_uri), cloud.now())
-        config = cloud.endpoint_config_request(
-            resource, resource, cfg.get("endpoint.instance", instance), cfg.get("endpoint.serverless"),
-            cfg.get("endpoint.memory"), cfg.get("endpoint.concurrency"),
-        )  # fmt: skip
-        model_req = cloud.model_request(resource, image_uri, model_s3, role, cfg.get("endpoint.env"))
+            models, config, source = single_deploy(cfg, s, endpoint, role, latest, model, job, tarball, instance, dry_run)
         if dry_run:
             action = "update" if cloud.find_endpoint(s, endpoint) else "create"
             emit_json({"command": "endpoints deploy", "dry_run": True, "endpoint": endpoint, "action": action,
-                       "source": source, "model": model_req, "endpoint_config": config})  # fmt: skip
+                       "source": source, **({"models": models} if variants else {"model": models[0]}),
+                       "endpoint_config": config})  # fmt: skip
             return
-        cloud.deploy(s, endpoint, model_req, config)
+        cloud.deploy(s, endpoint, models, config)
         desc = cloud.wait_for_endpoint(s, endpoint)
     except KeyboardInterrupt:
         fail(f"Stopped waiting; {endpoint} keeps deploying. Check it with: easy_sm endpoints describe {endpoint}", 130)
     except AWS_ERRORS as e:
         fail(str(e))
-    problem = cloud.deploy_outcome(desc, resource)
+    problem = cloud.deploy_outcome(desc, config["EndpointConfigName"])
+    if problem:
+        fail(f"{endpoint} {problem}")
+    typer.echo(endpoint)
+
+
+@endpoints.command()
+def traffic(
+    ctx: typer.Context,
+    name: Annotated[str | None, typer.Argument(help="Endpoint name (default: \\[endpoint] name, then app_name)")] = None,
+    weight_pairs: Annotated[
+        list[str] | None, typer.Option("--weight", help="Variant weight NAME=NUMBER (repeatable), e.g. control=50")
+    ] = None,
+) -> None:
+    """Change how requests are split between an endpoint's variants. No new instances are started.
+
+    Variants not named keep their weight. Prints the endpoint name once it is in service again.
+    """
+    if not weight_pairs:
+        fail("Give at least one --weight NAME=NUMBER, e.g. --weight control=50 --weight treatment=50", 2)
+    try:
+        weights = cloud.parse_weights(weight_pairs)
+    except ValueError as e:
+        fail(str(e), 2)
+    cfg = load_config(ctx)
+    endpoint = endpoint_name(cfg, name)
+    try:
+        s = cloud.session(cfg)
+        cloud.set_traffic(s, endpoint, weights)
+        desc = cloud.wait_for_endpoint(s, endpoint)
+    except KeyboardInterrupt:
+        fail(f"Stopped waiting; {endpoint} keeps updating. Check it with: easy_sm endpoints describe {endpoint}", 130)
+    except AWS_ERRORS as e:
+        fail(str(e))
+    if desc["EndpointStatus"] != "InService":
+        fail(f"{endpoint} {desc['EndpointStatus']}: {desc.get('FailureReason', 'no reason given')}")
+    typer.echo(endpoint)
+
+
+@endpoints.command()
+def rollback(
+    ctx: typer.Context,
+    name: Annotated[str | None, typer.Argument(help="Endpoint name (default: \\[endpoint] name, then app_name)")] = None,
+) -> None:
+    """Put an endpoint back on the config it had before its last deploy.
+
+    Weights changed with 'endpoints traffic' are not kept: the earlier config's own weights apply.
+    Prints the endpoint name once it is in service on that config.
+    """
+    cfg = load_config(ctx)
+    endpoint = endpoint_name(cfg, name)
+    try:
+        s = cloud.session(cfg)
+        target = cloud.rollback(s, endpoint)
+        typer.echo(f"Rolling back to {target}", err=True)
+        desc = cloud.wait_for_endpoint(s, endpoint)
+    except KeyboardInterrupt:
+        fail(f"Stopped waiting; {endpoint} keeps updating. Check it with: easy_sm endpoints describe {endpoint}", 130)
+    except AWS_ERRORS as e:
+        fail(str(e))
+    problem = cloud.deploy_outcome(desc, target)
     if problem:
         fail(f"{endpoint} {problem}")
     typer.echo(endpoint)
@@ -510,6 +609,9 @@ def invoke(
         str, typer.Option("--content-type", help="application/json or text/csv")
     ] = "application/json",
     port: PortOption = 8080,
+    variant: Annotated[
+        str | None, typer.Option("--variant", help="Send to this variant of the endpoint instead of by weight")
+    ] = None,
 ) -> None:
     """Send one prediction request and print the response."""
     try:
@@ -517,6 +619,8 @@ def invoke(
     except OSError as e:
         fail(str(e))
     if is_local:
+        if variant:
+            fail("--variant applies to SageMaker endpoints only: a local endpoint serves one model", 2)
         try:
             status, response = local.invoke(port, body, content_type)
         except ImageError as e:
@@ -527,7 +631,9 @@ def invoke(
         return
     cfg = load_config(ctx)
     try:
-        typer.echo(cloud.invoke_endpoint(cloud.session(cfg), endpoint_name(cfg, name), body, content_type).decode())
+        typer.echo(
+            cloud.invoke_endpoint(cloud.session(cfg), endpoint_name(cfg, name), body, content_type, variant).decode()
+        )
     except AWS_ERRORS as e:
         fail(str(e))
 
@@ -565,8 +671,10 @@ def describe(
     if as_json:
         emit_json(dict(cloud.describe_lines(details)))
         return
-    for label, value in cloud.describe_lines(details):
-        typer.echo(f"{label:<12} {value}")
+    lines = cloud.describe_lines(details)
+    width = max(len(label) for label, _ in lines)  # per-variant labels such as 'treatment model data' are long
+    for label, value in lines:
+        typer.echo(f"{label:<{width}}  {value}")
 
 
 @endpoints.command()

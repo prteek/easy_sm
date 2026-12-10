@@ -2,6 +2,20 @@
 
 What changed in each release of easy_sm, newest first. The GitHub release for a version shows its section from this file.
 
+## 3.1.0 - 2026-12-10
+
+### Added
+
+- Several models on one endpoint: one `[endpoint.variants.NAME]` table per variant in `easy_sm.toml`, each with `model = "NAME"` (the newest completed training job of `[models.NAME]`) or `job = "JOB"`, and optionally `weight` (default 1), `instance` (default `endpoint.instance`) and `count` (default 1). `endpoints deploy --variants` creates one SageMaker model per variant and one endpoint config holding them all, with the same wait and checks as any deploy. Variant names follow SageMaker's rule (letters, digits and hyphens); up to 10 variants; not with serverless endpoints.
+- `endpoints traffic [NAME] --weight control=50 --weight treatment=50` changes variant weights in place, without new instances. Variants not named keep their weight; unknown names, negative weights and turning all traffic off are refused.
+- `endpoints rollback [NAME]` puts the endpoint back on the config it had before its last deploy, then waits and checks it is in service on it. Every deploy now tags its new config with `easy_sm:previous-config`. Weights changed with `traffic` aren't kept: the earlier config's weights apply. Endpoints last deployed before 3.1.0 have no recorded config to go back to.
+- `endpoints invoke --variant NAME` sends the request to that variant (SageMaker `TargetVariant`) instead of by weight.
+- `endpoints describe` on an endpoint with several variants shows each one's share of traffic, then its size, model data, image and env. Endpoints with one variant show exactly what they did before.
+
+### Changed
+
+- Deploying now tags the new endpoint config, so it needs `sagemaker:AddTags` on endpoint configs; `endpoints rollback` needs `sagemaker:ListTags`, and `endpoints traffic` needs `sagemaker:UpdateEndpointWeightsAndCapacities`.
+
 ## 3.0.1 - 2026-12-10
 
 ### Fixed

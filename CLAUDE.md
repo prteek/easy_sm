@@ -24,22 +24,25 @@ uv venv -p 3.13 && uv pip install -e . --group dev   # dev setup
 .venv/bin/easy_sm --help
 ```
 
-## What exists (3.0.0)
+## What exists (3.1.0)
 
 ```
 easy_sm/
 ├── __init__.py        # __version__ (single source; pyproject reads it)
-├── __main__.py        # Typer app: --config, init, env, build, push, train/run (cloud or --local), endpoints deploy/invoke/ls/describe/delete, serve --local,
+├── __main__.py        # Typer app: --config, init, env, build, push, train/run (cloud or --local), endpoints deploy/invoke/traffic/rollback/ls/describe/delete, serve --local,
 │                      #   jobs ls/inspect/logs/cancel/artifacts, data upload, dockerfile, skill;
 │                      #   --dry-run (train, run, push, deploy), --format json (env, jobs ls/inspect, endpoints ls/describe)
 ├── config.py          # easy_sm.toml loading/validation, SETTINGS table, Config.resolve();
-│                      #   [models.NAME] tables (env/instance/count) → Config.for_model() folds one into [train] + EASY_SM_MODEL
+│                      #   [models.NAME] tables (env/instance/count) → Config.for_model() folds one into [train] + EASY_SM_MODEL;
+│                      #   [endpoint.variants.NAME] tables (model|job, weight, instance, count) → Config.variants
 ├── init.py            # create_project(): copies scaffold/, never overwrites
 ├── skill.md           # agent guide written by `easy_sm skill`; tests/test_agents.py fails if a command is missing from it
 ├── image.py           # image_files() → hash tag + build folder; generated uv Dockerfile; build(); git_commit() (sha, -dirty for changes in TRAINING_FILES or the config)
 ├── local.py           # docker run argv builders (train/run/serve; AWS credentials as `-e NAME` only), parse_env, invoke(); .easy_sm/ (--model: .easy_sm/models/NAME)
 ├── cloud.py           # boto3: session (default credential chain), ECR push, Create*Job requests, follow() logs,
-│                      #   endpoints: model/config requests, deploy + wait + deploy_outcome, invoke, ls, describe, delete
+│                      #   endpoints: model/config requests, deploy + wait + deploy_outcome, invoke, ls, describe, delete;
+│                      #   variants: variants_config_request, variant_model_name, with_previous_config (rollback tag),
+│                      #   rollback_target/rollback, traffic_request/set_traffic, parse_weights, invoke_request (TargetVariant)
 │                      #   jobs: is_own, job_rows, inspect_lines, find_job, job_tags, stop_job; upload_plan + upload
 │                      #   lineage: training_tags (easy_sm:model, easy_sm:git-commit); latest_model_search/latest_model_job (deploy --model)
 │                      #   container_credentials: current boto3 credentials for --local containers
