@@ -31,3 +31,10 @@ instance = "ml.m5.large"
 # memory = 2048
 # concurrency = 5
 # env = { SAGEMAKER_MODEL_SERVER_WORKERS = "1" }  # default: one worker (one model copy) per CPU
+
+# Several models in one project: `easy_sm train --model lightgbm` uses this table's
+# instance, count and env (merged) in place of the [train] ones, and sets
+# EASY_SM_MODEL=lightgbm in the training container so src/train.py can pick the model.
+# [models.lightgbm]
+# instance = "ml.m5.2xlarge"
+# env = { NUM_LEAVES = "31" }

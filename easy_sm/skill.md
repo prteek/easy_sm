@@ -31,6 +31,8 @@ easy_sm train                                 # prints the job name, streams log
 easy_sm run --instance ml.m5.xlarge clean.py
 easy_sm endpoints deploy --latest --dry-run
 easy_sm endpoints deploy --latest             # newest completed job's model AND the image it trained with
+easy_sm train --model lightgbm                # one of several models: [models.lightgbm] in easy_sm.toml
+easy_sm endpoints deploy --model lightgbm     # newest completed job of that model
 easy_sm endpoints invoke -d @sample.json
 easy_sm jobs ls --format json
 easy_sm endpoints delete <name>               # ask the user first
@@ -45,11 +47,11 @@ easy_sm endpoints delete <name>               # ask the user first
 | `build` | Build the image if the code changed | image tag |
 | `dockerfile` | The Dockerfile easy_sm generates; `> Dockerfile` to customise it (e.g. `apt-get install make`). Check first that no `Dockerfile` exists: `>` overwrites | Dockerfile text |
 | `push [--dry-run]` | Build and push to ECR if missing | ECR image URI |
-| `train [--local] [--input] [--output] [--instance] [--count] [--timeout] [--no-wait] [-q] [--dry-run]` | Calls `train(input_dir, model_dir)` in `src/train.py` | job name (cloud) or model folder (local) |
+| `train [--local] [--model NAME] [--input] [--output] [--instance] [--count] [--timeout] [--no-wait] [-q] [--dry-run]` | Calls `train(input_dir, model_dir)` in `src/train.py`; `--model` applies `[models.NAME]` | job name (cloud) or model folder (local) |
 | `run [options] COMMAND...` | Any command from `src/`; `x.py` runs with python. Options go before the command | job name (cloud) |
-| `endpoints deploy [NAME] --latest \| --job JOB \| --model S3 [--dry-run]` | Create or update an endpoint; fails if it rolls back | endpoint name |
+| `endpoints deploy [NAME] --latest \| --model NAME \| --job JOB \| --tarball S3 [--dry-run]` | Create or update an endpoint; fails if it rolls back. `--model`: newest completed job of that model | endpoint name |
 | `endpoints invoke [NAME] [--local] -d DATA\|@file` | One prediction request | response body |
-| `endpoints serve --local [--port]` | Local endpoint for the model from `train --local` | nothing |
+| `endpoints serve --local [--port] [--model NAME]` | Local endpoint for the model from `train --local [--model NAME]` | nothing |
 | `endpoints ls`, `endpoints describe [NAME]` | Endpoint status, size, model, image | table or JSON |
 | `endpoints delete NAME [--delete-config]` | Delete at once, no prompt | what was deleted |
 | `jobs ls [-n N] [-q]` | This app's jobs, newest first | table, names (`-q`) or JSON |
@@ -72,5 +74,6 @@ easy_sm endpoints delete <name>               # ask the user first
   - To accept only some request types, set the class attribute `accepts`, a tuple such as `("text/csv",)`. Any other type gets 400 `{"error": "unsupported content type ..."}` before the body is decoded, so the Handler isn't called. Entries must be `application/json` or `text/csv`; a bare string or another type stops the container at start. Without it, both types reach the Handler. Media types match ignoring case and parameters (`Text/CSV; charset=utf-8` is `text/csv`).
   - Any other exception, or a result that can't be encoded, is a 500 with the traceback in the endpoint logs.
 - Environment variables for the containers: `env = { KEY = "value" }` under `[train]`, `[run]` or `[endpoint]` in `easy_sm.toml` (values must be strings). They apply with `--local` too; `jobs inspect` and `endpoints describe` show the names only. `SAGEMAKER_MODEL_SERVER_WORKERS` in `[endpoint] env` sets the number of serving workers (default one per CPU; each loads its own copy of the model).
+- Several models, one project: add a `[models.NAME]` table per model to `easy_sm.toml` with any of `env`, `instance`, `count`. `train --model NAME` uses them over `[train]` (env is merged) and sets `EASY_SM_MODEL=NAME` in the training container, so `src/train.py` can pick the implementation, e.g. `MODELS[os.environ["EASY_SM_MODEL"]].train(input_dir, model_dir)`. Serving gets no `EASY_SM_MODEL`: save what `Handler` needs to know (which model, preprocessing) into `model_dir`. Locally each model trains into `.easy_sm/models/NAME/`. Cloud training jobs are tagged `easy_sm:model` and `easy_sm:git-commit` (`-dirty` if the project had uncommitted changes); `jobs inspect` shows both.
 - Dependencies: `uv add <package>`; the image installs them from `uv.lock`. Python CLI tools (e.g. dbt) installed this way work with `easy_sm run`.
 - System tools (make, git, …): `easy_sm dockerfile > Dockerfile` (only if none exists), add an `apt-get install` line after `FROM`, keep the rest. Only `pyproject.toml`, `uv.lock`, `src/` and `runtime/` can be copied into the image.

@@ -107,6 +107,7 @@ Your script lives in `src/`, and everything after its name is passed straight to
 | | |
 |---|---|
 | `easy_sm endpoints deploy --latest` | Serve your newest trained model |
+| `easy_sm endpoints deploy --model NAME` | Serve the newest trained model of one of your models |
 | `easy_sm endpoints serve --local` | Serve a locally trained model |
 | `easy_sm endpoints invoke -d DATA` | Ask for one prediction |
 | `easy_sm endpoints ls` · `describe` · `delete NAME` | See and remove endpoints |
@@ -142,6 +143,30 @@ To set environment variables in the containers, add `env` under `[train]`, `[run
 [endpoint]
 env = { SAGEMAKER_MODEL_SERVER_WORKERS = "1" }
 ```
+
+## Several models in one project
+
+To compare a baseline with a LightGBM model, keep one `src/train.py` and name each model in `easy_sm.toml`. A model's table can set `env`, `instance` and `count`; they override `[train]`, and `env` is merged with it:
+
+```toml
+[models.baseline]
+
+[models.lightgbm]
+instance = "ml.m5.2xlarge"
+env = { NUM_LEAVES = "31" }
+```
+
+`easy_sm train --model lightgbm` sets `EASY_SM_MODEL=lightgbm` in the training container, so `train.py` can pick the code to run:
+
+```python
+import os
+from models import baseline, lightgbm
+
+def train(input_dir: str, model_dir: str) -> None:
+    {"baseline": baseline, "lightgbm": lightgbm}[os.environ["EASY_SM_MODEL"]].train(input_dir, model_dir)
+```
+
+Save everything prediction needs, including which model it is, into `model_dir`: the endpoint doesn't get `EASY_SM_MODEL`. Locally each model has its own folder, `.easy_sm/models/NAME`; serve one with `easy_sm endpoints serve --local --model NAME`. On SageMaker, `easy_sm endpoints deploy --model NAME` deploys the newest completed job of that model. Every training job is tagged with its model and git commit (ending in `-dirty` if the project had uncommitted changes); `easy_sm jobs inspect JOB` shows both.
 
 ## Customise the image
 
@@ -221,7 +246,7 @@ And this permissions policy, with `REGION`, `ACCOUNT` and `APP` (your `app_name`
 - `iam:PassRole` on the SageMaker role
 - ECR: `ecr:GetAuthorizationToken`, `DescribeRepositories`, `CreateRepository`, `DescribeImages`, and push (`BatchCheckLayerAvailability`, `InitiateLayerUpload`, `UploadLayerPart`, `CompleteLayerUpload`, `PutImage`)
 - S3: `s3:ListBucket`, `s3:PutObject`, and `s3:CreateBucket` if the default bucket doesn't exist yet
-- SageMaker: create, describe, list and stop training and processing jobs; create and describe models and endpoint configs; create, update, describe, list, invoke and delete endpoints; delete endpoint configs (only with `--delete-config`)
+- SageMaker: create, describe, list and stop training and processing jobs; `sagemaker:AddTags` (training jobs are tagged with their model and git commit), `sagemaker:ListTags` (`jobs inspect`), `sagemaker:Search` (`endpoints deploy --model`); create and describe models and endpoint configs; create, update, describe, list, invoke and delete endpoints; delete endpoint configs (only with `--delete-config`)
 - CloudWatch Logs: `logs:DescribeLogStreams`, `logs:GetLogEvents`
 
 </details>

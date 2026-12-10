@@ -34,6 +34,9 @@ InstanceOption = Annotated[str | None, typer.Option("--instance", help="SageMake
 TimeoutOption = Annotated[str | None, typer.Option("--timeout", help="Stop the job after this long, e.g. 90m, 2h")]
 NoWaitFlag = Annotated[bool, typer.Option("--no-wait", help="Print the job name and return without waiting")]
 QuietFlag = Annotated[bool, typer.Option("--quiet", "-q", help="Wait without printing logs")]
+ModelOption = Annotated[
+    str | None, typer.Option("--model", help="Model from a [models.NAME] table in easy_sm.toml")
+]
 DryRunFlag = Annotated[
     bool, typer.Option("--dry-run", help="Print what would be sent, as JSON, and change nothing")
 ]
@@ -83,6 +86,16 @@ def load_config(ctx: typer.Context) -> Config:
     """Load the config file chosen by --config, or exit with the error."""
     try:
         return config.load(ctx.obj)
+    except ConfigError as e:
+        fail(str(e))
+
+
+def model_config(cfg: Config, model: str | None) -> Config:
+    """The config with [models.NAME] folded in, or unchanged without --model."""
+    if model is None:
+        return cfg
+    try:
+        return cfg.for_model(model)
     except ConfigError as e:
         fail(str(e))
 
@@ -266,15 +279,17 @@ def train(
     instance: InstanceOption = None,
     count: Annotated[int | None, typer.Option("--count", help="Number of instances")] = None,
     timeout: TimeoutOption = None,
+    model: ModelOption = None,
     no_wait: NoWaitFlag = False,
     quiet: QuietFlag = False,
     dry_run: DryRunFlag = False,
 ) -> None:
     """Train a model: calls train() in src/train.py.
 
+    With --model NAME, [models.NAME] overrides [train] and the container gets EASY_SM_MODEL=NAME.
     On SageMaker, prints the job name and streams the logs. With --local, prints the model folder.
     """
-    cfg = load_config(ctx)
+    cfg = model_config(load_config(ctx), model)
     project = cfg.path.parent
     if is_local:
         reject_cloud_options(
@@ -286,14 +301,14 @@ def train(
             fail(f"{data_dir} not found")
         if dry_run:
             plan = image_plan(cfg)
-            model_dir, output_dir = local.local_paths(project)
+            model_dir, output_dir = local.local_paths(project, model)
             names = list(cloud.container_credentials(cfg.get("aws.region")))
             emit_json({"command": "train --local", "dry_run": True, "image": plan,
                        "docker": local.train_command(plan["tag"], data_dir, model_dir, output_dir, names,
                                                          cfg.get("train.env"))})  # fmt: skip
             return
         tag = build_image(cfg)
-        model_dir, output_dir = local.local_dirs(project)
+        model_dir, output_dir = local.local_dirs(project, model)
         local.empty(model_dir)
         secrets = cloud.container_credentials(cfg.get("aws.region"))
         command = local.train_command(tag, data_dir, model_dir, output_dir, list(secrets), cfg.get("train.env"))
@@ -308,11 +323,12 @@ def train(
         seconds = cloud.parse_timeout(cfg.get("train.timeout", timeout))
     except AWS_ERRORS as e:
         fail(str(e))
+    tags = cloud.training_tags(model, image.git_commit(project))
 
     def request(name: str, uri: str, role: str) -> dict[str, Any]:
         return cloud.training_job_request(
             name, uri, role, cfg.get("train.instance", instance), cfg.get("train.count", count),
-            input_s3, output_s3, seconds, cfg.get("train.env"),
+            input_s3, output_s3, seconds, cfg.get("train.env"), tags,
         )  # fmt: skip
 
     run_cloud_job(cfg, "training", request, no_wait, quiet, dry_run)
@@ -377,14 +393,18 @@ def run(
 
 
 @endpoints.command()
-def serve(ctx: typer.Context, is_local: LocalFlag = False, port: PortOption = 8080) -> None:
+def serve(
+    ctx: typer.Context, is_local: LocalFlag = False, port: PortOption = 8080, model: ModelOption = None
+) -> None:
     """Serve the model trained with 'train --local' on 127.0.0.1. Ctrl-C stops it."""
     if not is_local:
         fail("serve only runs locally: use 'easy_sm endpoints serve --local'", 2)
     cfg = load_config(ctx)
-    model_dir, _ = local.local_dirs(cfg.path.parent)
+    model_config(cfg, model)  # only checks the name: serving uses [endpoint], not [train]
+    model_dir, _ = local.local_dirs(cfg.path.parent, model)
     if not any(model_dir.iterdir()):
-        fail(f"{model_dir} is empty. Run 'easy_sm train --local' first.")
+        train_cmd = "easy_sm train --local" + (f" --model {model}" if model else "")
+        fail(f"{model_dir} is empty. Run '{train_cmd}' first.")
     tag = build_image(cfg)
     typer.echo(f"Serving {tag} on http://127.0.0.1:{port} (Ctrl-C to stop)", err=True)
     try:
@@ -409,9 +429,13 @@ def deploy(
     ctx: typer.Context,
     name: Annotated[str | None, typer.Argument(help="Endpoint name (default: [endpoint] name, then app_name)")] = None,
     latest: Annotated[bool, typer.Option("--latest", help="Deploy the newest completed training job")] = False,
-    job: Annotated[str | None, typer.Option("--job", help="Deploy this training job's model and image")] = None,
     model: Annotated[
-        str | None, typer.Option("--model", help="Deploy this model.tar.gz with the CURRENT code (builds and pushes)")
+        str | None, typer.Option("--model", help="Deploy the newest completed training job of [models.NAME]")
+    ] = None,
+    job: Annotated[str | None, typer.Option("--job", help="Deploy this training job's model and image")] = None,
+    tarball: Annotated[
+        str | None,
+        typer.Option("--tarball", help="Deploy this S3 model.tar.gz with the CURRENT code (builds and pushes)"),
     ] = None,
     instance: InstanceOption = None,
     dry_run: DryRunFlag = False,
@@ -420,9 +444,12 @@ def deploy(
 
     Prints the endpoint name once it is in service on the new model; exits 1 if it fails or rolls back.
     """
-    if sum([latest, job is not None, model is not None]) != 1:
-        fail("Choose exactly one of --latest, --job JOB or --model s3://.../model.tar.gz", 2)
+    if sum([latest, model is not None, job is not None, tarball is not None]) != 1:
+        fail("Choose exactly one of --latest, --model NAME, --job JOB or --tarball s3://.../model.tar.gz", 2)
+    if model is not None and model.startswith("s3://"):
+        fail(f"--model takes a model name from easy_sm.toml since 3.0; for an S3 file use: --tarball {model}")
     cfg = load_config(ctx)
+    model_config(cfg, model)
     endpoint = endpoint_name(cfg, name)
     role = cfg.get("aws.role")
     if not role:
@@ -430,16 +457,21 @@ def deploy(
     try:
         s = cloud.session(cfg)
         source: dict[str, Any]
-        if model:
-            cloud.check_s3_has_data(s, model, "Check the path; easy_sm jobs artifacts JOB prints a job's model")
+        if tarball:
+            cloud.check_s3_has_data(s, tarball, "Check the path; easy_sm jobs artifacts JOB prints a job's model")
             if dry_run:
                 plan = image_plan(cfg, s, cloud.account_id(s))
-                image_uri, source = plan["uri"], {"model": model, "image": plan}
+                image_uri, source = plan["uri"], {"tarball": tarball, "image": plan}
             else:
                 image_uri = cloud.push(s, cloud.account_id(s), build_image(cfg))
-            model_s3 = model
+            model_s3 = tarball
         else:
-            source_job = job or cloud.latest_job(s, cfg.get("app_name"))
+            if job:
+                source_job = job
+            elif model:
+                source_job = cloud.latest_model_job(s, cfg.get("app_name"), model)
+            else:
+                source_job = cloud.latest_job(s, cfg.get("app_name"))
             model_s3, image_uri = cloud.job_source(s, source_job)
             source = {"job": source_job}
             typer.echo(f"Deploying {source_job}", err=True)
@@ -595,14 +627,17 @@ def list_jobs(
 def inspect(ctx: typer.Context, name: JobArgument, fmt: FormatOption = Format.table) -> None:
     """Show a job's status, instance, image, data locations, duration and failure reason."""
     as_json = use_format(fmt)
+    s = session_or_exit(load_config(ctx))
     try:
-        kind, job = cloud.find_job(session_or_exit(load_config(ctx)), name)
+        kind, job = cloud.find_job(s, name)
+        tags = cloud.job_tags(s, job["TrainingJobArn"]) if kind == "training" else {}
     except AWS_ERRORS as e:
         fail(str(e))
+    lines = cloud.inspect_lines(kind, job, cloud.now(), tags)
     if as_json:
-        emit_json(dict(cloud.inspect_lines(kind, job, cloud.now())))
+        emit_json(dict(lines))
         return
-    for label, value in cloud.inspect_lines(kind, job, cloud.now()):
+    for label, value in lines:
         typer.echo(f"{label:<10} {value}")
 
 

@@ -2,6 +2,21 @@
 
 What changed in each release of easy_sm, newest first. The GitHub release for a version shows its section from this file.
 
+## 3.0.0 - 2026-12-10
+
+### Added
+
+- Several models in one project: a `[models.NAME]` table in `easy_sm.toml` per model, with any of `env`, `instance` and `count`. `easy_sm train --model NAME` uses them over `[train]` (`env` is merged with `train.env`) and sets `EASY_SM_MODEL=NAME` in the training container, so `src/train.py` can choose what to train. Model names are lowercase letters and digits joined by single `-` or `_`, at most 32 characters. A misspelled `--model` lists the models that exist.
+- `train --local --model NAME` saves the model to `.easy_sm/models/NAME`, so training one model no longer erases another, and `endpoints serve --local --model NAME` serves it. Without `--model`, `.easy_sm/model` is used as before.
+- `endpoints deploy --model NAME` deploys the newest completed training job of that model.
+- Training jobs on SageMaker are tagged `easy_sm:model` (with `--model`) and `easy_sm:git-commit`: the project's commit, ending in `-dirty` if it had uncommitted or untracked files. Outside a git repository there is no commit tag. `jobs inspect` shows both as `model name` and `commit`.
+
+### Breaking
+
+- `endpoints deploy --model` now takes a model name. To deploy an S3 `model.tar.gz`, use `--tarball s3://.../model.tar.gz` (what `--model` did before). An S3 path given to `--model` fails with a message saying so.
+- Starting a training job now needs `sagemaker:AddTags` on your own credentials (not the SageMaker role), because jobs are tagged with their git commit. `jobs inspect` needs `sagemaker:ListTags` and `endpoints deploy --model` needs `sagemaker:Search`. `AmazonSageMakerFullAccess` includes all three.
+- `EASY_SM_MODEL` is reserved: setting it in any `env` table of `[train]` or `[models.*]` is an error.
+
 ## 2.2.0 - 2026-12-02
 
 ### Added

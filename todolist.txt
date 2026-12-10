@@ -1,5 +1,7 @@
 NOW:
-  ☐ 2.2.0: Handler declares the request types it accepts (accepts) @dev
+  ✔ 3.0.0: named models ([models.NAME], train/serve/deploy --model, deploy --tarball), git-commit and model tags on training jobs (215 tests) @dev @done(26-12-10)
+  ☐ 3.0.0 AWS checks: a real training job carries easy_sm:model and easy_sm:git-commit tags; jobs inspect shows them; endpoints deploy --model finds the newest job via Search; note which caller permissions were needed (AddTags, ListTags, Search) @dev
+  ☐ 3.0.0: release (PR, CI green, tag v3.0.0) @me
 
 HYPOTHESES:
 
@@ -8,9 +10,10 @@ BACKLOG:
   ☐ Check whether test resources and endpoints mpg, mpgr (InService since 2024-12) are billing in the personal AWS account @me
   ☐ Run the README's two examples yourself against your AWS account (Claude ran every command; your own run is still open) @me
   ☐ Run `pip-audit` on runtime and dev dependencies (now typer, boto3; dev: pytest, mypy, ruff)
-  ☐ Delete merged branches (new ones are deleted on merge): local v2, docs/cli-redesign, docs/project-docs, docs/post-release-2.0.0, feat/run-command, chore/secure-release; remote v2, docs/project-docs, docs/post-release-2.0.0, chore/secure-release @me
 
 Archive:
+  ✔ Merged branches deleted: only main and feat/models remain, locally and on origin @done(26-12-10)
+  ✔ 2.2.0: Handler declares the request types it accepts (accepts) @dev @done(26-12-07 15:18)
   ✔ 2.1.0: Handler 4xx (status_code), non-JSON answers (content_type), worker count, train/endpoint env, release notes (released; rental AVM test endpoint 49 of 50, the miss a JSON list scored instead of 400) @done(26-12-02)
   ✔ Merged the post-release docs PR (dockerfile in diagrams) and a Dependabot PR (setup-python, pypi-publish bumps) @done(26-11-04 16:35)
   ✔ Released 2.0.1: `easy_sm dockerfile` prints the generated Dockerfile with a header of rules; `> Dockerfile` customises it (a `--write` flag was added and dropped the same day). CI green on the release commit, tag v2.0.1 published to PyPI (wheel + sdist) and GitHub release @done(26-11-04)

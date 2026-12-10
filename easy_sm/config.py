@@ -8,7 +8,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +60,13 @@ RETIRED = {
 APP_NAME_PATTERN = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 APP_NAME_MAX_LENGTH = 32
 
+# [models.NAME] tables: named variants of [train]. NAME becomes a local folder and a SageMaker tag.
+MODEL_SETTINGS = {"env": dict, "instance": str, "count": int}
+MODEL_NAME_PATTERN = re.compile(r"[a-z0-9]+([_-][a-z0-9]+)*")
+MODEL_NAME_MAX_LENGTH = 32
+# Set by easy_sm in the training container of `train --model NAME`, so src/train.py can pick the model.
+MODEL_ENV = "EASY_SM_MODEL"
+
 
 class ConfigError(Exception):
     """easy_sm.toml is missing or invalid."""
@@ -69,6 +76,7 @@ class ConfigError(Exception):
 class Config:
     path: Path
     values: dict[str, Any]  # only what the file sets, keyed "section.name"
+    models: dict[str, dict[str, Any]] = field(default_factory=dict)  # [models.NAME] tables
 
     def resolve(
         self, key: str, flag: Any = None, env: Mapping[str, str] = os.environ
@@ -86,6 +94,21 @@ class Config:
     def get(self, key: str, flag: Any = None) -> Any:
         """Return just the value of a setting."""
         return self.resolve(key, flag)[0]
+
+    def for_model(self, name: str) -> "Config":
+        """This config with [models.NAME] folded into [train]: its instance and count replace
+        the train values, its env is merged over train.env, and EASY_SM_MODEL names the model."""
+        if name not in self.models:
+            known = ", ".join(sorted(self.models))
+            hint = f"Models in {self.path.name}: {known}" if known else f"Add a [models.{name}] table to {self.path.name}"
+            raise ConfigError(f"No model '{name}'. {hint}")
+        model = self.models[name]
+        values = dict(self.values)
+        for key in ("instance", "count"):
+            if key in model:
+                values[f"train.{key}"] = model[key]
+        values["train.env"] = {**(self.values.get("train.env") or {}), **model.get("env", {}), MODEL_ENV: name}
+        return replace(self, values=values)
 
 
 def check_app_name(name: str) -> None:
@@ -105,6 +128,7 @@ def load(path: Path) -> Config:
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: {e}") from e
 
+    models = _load_models(path, data.pop("models", {}))
     values = _flatten(data)
     for key, value in values.items():
         if key in RETIRED:
@@ -124,8 +148,38 @@ def load(path: Path) -> Config:
     for key, value in values.items():
         if key.endswith(".env") and not all(isinstance(v, str) for v in value.values()):
             raise ConfigError(f"{path}: {key} values must be strings, e.g. DEBUG = \"true\"")
+    if MODEL_ENV in values.get("train.env", {}):
+        raise ConfigError(f"{path}: train.env can't set {MODEL_ENV}: easy_sm sets it from train --model")
 
-    return Config(path, values)
+    return Config(path, values, models)
+
+
+def _load_models(path: Path, tables: Any) -> dict[str, dict[str, Any]]:
+    """Check the [models.NAME] tables and return them as {NAME: {setting: value}}."""
+    if not isinstance(tables, dict):
+        raise ConfigError(f"{path}: models should be tables, e.g. [models.baseline]")
+    for name, model in tables.items():
+        if not MODEL_NAME_PATTERN.fullmatch(name) or len(name) > MODEL_NAME_MAX_LENGTH:
+            raise ConfigError(
+                f"{path}: invalid model name '{name}': use lowercase letters and digits joined by single "
+                f"hyphens or underscores, at most {MODEL_NAME_MAX_LENGTH} characters (e.g. 'neural_net')"
+            )
+        if not isinstance(model, dict):
+            raise ConfigError(f"{path}: models.{name} should be a table: [models.{name}]")
+        for key, value in model.items():
+            expected = MODEL_SETTINGS.get(key)
+            if expected is None:
+                raise ConfigError(f"{path}: unknown setting 'models.{name}.{key}' (allowed: env, instance, count)")
+            if not isinstance(value, expected):
+                raise ConfigError(
+                    f"{path}: 'models.{name}.{key}' should be {expected.__name__}, got {type(value).__name__}"
+                )
+        env = model.get("env", {})
+        if not all(isinstance(v, str) for v in env.values()):
+            raise ConfigError(f"{path}: models.{name}.env values must be strings, e.g. NUM_LEAVES = \"31\"")
+        if MODEL_ENV in env:
+            raise ConfigError(f"{path}: models.{name}.env can't set {MODEL_ENV}: easy_sm sets it to '{name}'")
+    return tables
 
 
 def _flatten(data: dict[str, Any]) -> dict[str, Any]:

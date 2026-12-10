@@ -84,7 +84,7 @@ def parse_timeout(text: str) -> int:
 
 def training_job_request(
     name: str, image: str, role: str, instance: str, count: int, input_s3: str, output_s3: str, timeout: int,
-    env: dict[str, str] | None = None,
+    env: dict[str, str] | None = None, tags: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     request: dict[str, Any] = {
         "TrainingJobName": name,
@@ -108,7 +108,19 @@ def training_job_request(
     }
     if env:
         request["Environment"] = env
+    if tags:
+        request["Tags"] = [{"Key": key, "Value": value} for key, value in tags.items()]
     return request
+
+
+MODEL_TAG = "easy_sm:model"
+COMMIT_TAG = "easy_sm:git-commit"
+
+
+def training_tags(model: str | None, commit: str | None) -> dict[str, str]:
+    """Lineage of a training job: which [models.NAME] it trained and which code. Unknowns are left out."""
+    tags = {MODEL_TAG: model, COMMIT_TAG: commit}
+    return {key: value for key, value in tags.items() if value}
 
 
 def processing_job_request(
@@ -381,6 +393,19 @@ def image_hash_of(image_uri: str) -> str:
     return image_uri.rsplit(":", 1)[1]
 
 
+def latest_model_search(model: str) -> dict[str, Any]:
+    """Search request for the newest completed training jobs tagged with this model. Search is
+    the only SageMaker list call that filters on tags."""
+    return {
+        "Resource": "TrainingJob",
+        "SearchExpression": {"Filters": [
+            {"Name": f"Tags.{MODEL_TAG}", "Operator": "Equals", "Value": model},
+            {"Name": "TrainingJobStatus", "Operator": "Equals", "Value": "Completed"},
+        ]},
+        "SortBy": "CreationTime", "SortOrder": "Descending", "MaxResults": 50,
+    }  # fmt: skip
+
+
 # --- endpoints: AWS calls ---
 
 
@@ -392,6 +417,14 @@ def latest_job(s: boto3.Session, app: str) -> str:
     name = pick_latest([j["TrainingJobName"] for j in jobs], app)
     if not name:
         raise CloudError(f"No completed training job for '{app}'. Run 'easy_sm train' first.")
+    return name
+
+
+def latest_model_job(s: boto3.Session, app: str, model: str) -> str:
+    results = s.client("sagemaker").search(**latest_model_search(model))["Results"]
+    name = pick_latest([r["TrainingJob"]["TrainingJobName"] for r in results], app)
+    if not name:
+        raise CloudError(f"No completed training job of model '{model}'. Run 'easy_sm train --model {model}' first.")
     return name
 
 
@@ -535,8 +568,11 @@ def job_rows(
     return rows[:limit]
 
 
-def inspect_lines(kind: str, job: dict[str, Any], now_: datetime) -> list[tuple[str, str]]:
-    """The label/value pairs `jobs inspect` prints, from a describe_*_job response."""
+def inspect_lines(
+    kind: str, job: dict[str, Any], now_: datetime, tags: dict[str, str] | None = None
+) -> list[tuple[str, str]]:
+    """The label/value pairs `jobs inspect` prints, from a describe_*_job response and the job's tags."""
+    tags = tags or {}
     if kind == "training":
         resources = job["ResourceConfig"]
         end = job.get("TrainingEndTime") or now_
@@ -549,6 +585,8 @@ def inspect_lines(kind: str, job: dict[str, Any], now_: datetime) -> list[tuple[
             ("env", ", ".join(sorted(job.get("Environment", {}))) or "-"),
             ("input", job["InputDataConfig"][0]["DataSource"]["S3DataSource"]["S3Uri"]),
             ("model", job.get("ModelArtifacts", {}).get("S3ModelArtifacts", "-")),
+            ("model name", tags.get(MODEL_TAG, "-")),
+            ("commit", tags.get(COMMIT_TAG, "-")),
         ]  # fmt: skip
     else:
         cluster = job["ProcessingResources"]["ClusterConfig"]
@@ -608,6 +646,11 @@ def find_job(s: boto3.Session, name: str) -> tuple[str, dict[str, Any]]:
         return "processing", sm.describe_processing_job(ProcessingJobName=name)
     except ClientError as e:
         raise CloudError(f"No training or processing job named {name}") from e
+
+
+def job_tags(s: boto3.Session, arn: str) -> dict[str, str]:
+    tags = s.client("sagemaker").list_tags(ResourceArn=arn, MaxResults=50)["Tags"]
+    return {t["Key"]: t["Value"] for t in tags}
 
 
 def stop_job(s: boto3.Session, kind: str, name: str) -> None:

@@ -146,3 +146,19 @@ def _succeeds(command: list[str]) -> bool:
         return subprocess.run(command, capture_output=True, check=False).returncode == 0
     except FileNotFoundError as e:
         raise ImageError(f"'{command[0]}' is not installed or not on PATH") from e
+
+
+def git_commit(project_dir: Path) -> str | None:
+    """HEAD's sha, with '-dirty' if a project file is changed or untracked; None outside a git repo
+    (or without git). Recorded on training jobs, so a model can be traced to its code."""
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=project_dir, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    try:
+        sha = git("rev-parse", "HEAD")
+        dirty = git("status", "--porcelain", "--", ".")  # this project only, in a repo of several
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+    return f"{sha}-dirty" if dirty else sha
