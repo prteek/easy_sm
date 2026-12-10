@@ -2,6 +2,12 @@
 
 What changed in each release of easy_sm, newest first. The GitHub release for a version shows its section from this file.
 
+## 3.0.1 - 2026-12-10
+
+### Fixed
+
+- `--help` no longer drops words in square brackets. Typer draws help with Rich, which read them as style tags, so `train --help` said "With --model NAME,  overrides  and …" and the endpoint `NAME` help lost `[endpoint]` (since 2.0). A test now renders every command's help and checks that bracketed words appear.
+
 ## 3.0.0 - 2026-12-10
 
 ### Added
