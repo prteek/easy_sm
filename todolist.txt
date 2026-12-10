@@ -1,6 +1,6 @@
 NOW:
   ✔ 3.0.0: named models ([models.NAME], train/serve/deploy --model, deploy --tarball), git-commit and model tags on training jobs (215 tests) @dev @done(26-12-10)
-  ☐ 3.0.0 AWS checks: a real training job carries easy_sm:model and easy_sm:git-commit tags; jobs inspect shows them; endpoints deploy --model finds the newest job via Search; note which caller permissions were needed (AddTags, ListTags, Search) @dev
+  ✔ 3.0.0 AWS checks (personal account, scratch app mm): job mm-20261210-075107-ff9d781678b2 (--model double, 1m 29s) tagged easy_sm:model=double and easy_sm:git-commit=<sha>-dirty (untracked job.txt/train.log made it dirty; the check is now limited to src/, pyproject.toml, uv.lock, Dockerfile and the config file; ECR repo mm and s3 …/mm/ deleted after); jobs inspect shows both; deploy --model double --dry-run found it via Search; --model baseline (no job) failed with the hint. Personal profile had the permissions; a minimal policy was not tried @dev @done(26-12-10)
   ☐ 3.0.0: release (PR, CI green, tag v3.0.0) @me
 
 HYPOTHESES:

@@ -323,7 +323,7 @@ def train(
         seconds = cloud.parse_timeout(cfg.get("train.timeout", timeout))
     except AWS_ERRORS as e:
         fail(str(e))
-    tags = cloud.training_tags(model, image.git_commit(project))
+    tags = cloud.training_tags(model, image.git_commit(project, cfg.path.name))
 
     def request(name: str, uri: str, role: str) -> dict[str, Any]:
         return cloud.training_job_request(

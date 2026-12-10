@@ -9,7 +9,7 @@ What changed in each release of easy_sm, newest first. The GitHub release for a 
 - Several models in one project: a `[models.NAME]` table in `easy_sm.toml` per model, with any of `env`, `instance` and `count`. `easy_sm train --model NAME` uses them over `[train]` (`env` is merged with `train.env`) and sets `EASY_SM_MODEL=NAME` in the training container, so `src/train.py` can choose what to train. Model names are lowercase letters and digits joined by single `-` or `_`, at most 32 characters. A misspelled `--model` lists the models that exist.
 - `train --local --model NAME` saves the model to `.easy_sm/models/NAME`, so training one model no longer erases another, and `endpoints serve --local --model NAME` serves it. Without `--model`, `.easy_sm/model` is used as before.
 - `endpoints deploy --model NAME` deploys the newest completed training job of that model.
-- Training jobs on SageMaker are tagged `easy_sm:model` (with `--model`) and `easy_sm:git-commit`: the project's commit, ending in `-dirty` if it had uncommitted or untracked files. Outside a git repository there is no commit tag. `jobs inspect` shows both as `model name` and `commit`.
+- Training jobs on SageMaker are tagged `easy_sm:model` (with `--model`) and `easy_sm:git-commit`: the project's commit, ending in `-dirty` if anything training uses had uncommitted or untracked changes: `src/`, `pyproject.toml`, `uv.lock`, `Dockerfile` or the config file. Other files, such as logs or notes, don't count. Outside a git repository there is no commit tag. `jobs inspect` shows both as `model name` and `commit`.
 
 ### Breaking
 

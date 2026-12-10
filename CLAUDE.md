@@ -36,7 +36,7 @@ easy_sm/
 │                      #   [models.NAME] tables (env/instance/count) → Config.for_model() folds one into [train] + EASY_SM_MODEL
 ├── init.py            # create_project(): copies scaffold/, never overwrites
 ├── skill.md           # agent guide written by `easy_sm skill`; tests/test_agents.py fails if a command is missing from it
-├── image.py           # image_files() → hash tag + build folder; generated uv Dockerfile; build(); git_commit() (sha, -dirty)
+├── image.py           # image_files() → hash tag + build folder; generated uv Dockerfile; build(); git_commit() (sha, -dirty for changes in TRAINING_FILES or the config)
 ├── local.py           # docker run argv builders (train/run/serve; AWS credentials as `-e NAME` only), parse_env, invoke(); .easy_sm/ (--model: .easy_sm/models/NAME)
 ├── cloud.py           # boto3: session (default credential chain), ECR push, Create*Job requests, follow() logs,
 │                      #   endpoints: model/config requests, deploy + wait + deploy_outcome, invoke, ls, describe, delete

@@ -166,7 +166,7 @@ def train(input_dir: str, model_dir: str) -> None:
     {"baseline": baseline, "lightgbm": lightgbm}[os.environ["EASY_SM_MODEL"]].train(input_dir, model_dir)
 ```
 
-Save everything prediction needs, including which model it is, into `model_dir`: the endpoint doesn't get `EASY_SM_MODEL`. Locally each model has its own folder, `.easy_sm/models/NAME`; serve one with `easy_sm endpoints serve --local --model NAME`. On SageMaker, `easy_sm endpoints deploy --model NAME` deploys the newest completed job of that model. Every training job is tagged with its model and git commit (ending in `-dirty` if the project had uncommitted changes); `easy_sm jobs inspect JOB` shows both.
+Save everything prediction needs, including which model it is, into `model_dir`: the endpoint doesn't get `EASY_SM_MODEL`. Locally each model has its own folder, `.easy_sm/models/NAME`; serve one with `easy_sm endpoints serve --local --model NAME`. On SageMaker, `easy_sm endpoints deploy --model NAME` deploys the newest completed job of that model. Every training job is tagged with its model and git commit (ending in `-dirty` if `src/`, `pyproject.toml`, `uv.lock`, `Dockerfile` or `easy_sm.toml` had uncommitted changes); `easy_sm jobs inspect JOB` shows both.
 
 ## Customise the image
 

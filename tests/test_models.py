@@ -164,7 +164,9 @@ def git(folder: Path, *args: str) -> str:
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     git(tmp_path, "init", "-q")
-    (tmp_path / "train.py").write_text("x = 1\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "train.py").write_text("x = 1\n")
+    (tmp_path / "easy_sm.toml").write_text('app_name = "churn"\n')
     git(tmp_path, "add", ".")
     git(tmp_path, "commit", "-q", "-m", "first")
     return tmp_path
@@ -175,13 +177,31 @@ def test_git_commit_is_the_head_sha_of_the_project(repo):
 
 
 def test_git_commit_ends_with_dirty_when_files_are_uncommitted(repo):
-    (repo / "train.py").write_text("x = 2\n")
+    (repo / "src" / "train.py").write_text("x = 2\n")
     assert git_commit(repo) == git(repo, "rev-parse", "HEAD") + "-dirty"
 
 
-def test_untracked_files_also_make_it_dirty(repo):
-    (repo / "new_model.py").write_text("y = 1\n")
+def test_untracked_files_in_src_also_make_it_dirty(repo):
+    (repo / "src" / "new_model.py").write_text("y = 1\n")
     assert git_commit(repo).endswith("-dirty")
+
+
+def test_a_changed_config_file_makes_it_dirty(repo):
+    (repo / "easy_sm.toml").write_text('app_name = "churn"\n[train]\ncount = 2\n')
+    assert git_commit(repo).endswith("-dirty")
+
+
+def test_the_config_file_chosen_with_config_counts_too(repo):
+    (repo / "prod.toml").write_text('app_name = "churn"\n')
+    assert not git_commit(repo).endswith("-dirty")
+    assert git_commit(repo, "prod.toml").endswith("-dirty")
+
+
+def test_files_training_does_not_use_leave_it_clean(repo):
+    (repo / "train.log").write_text("log\n")
+    (repo / "notes").mkdir()
+    (repo / "notes" / "ideas.md").write_text("try lightgbm\n")
+    assert git_commit(repo) == git(repo, "rev-parse", "HEAD")
 
 
 def test_git_commit_is_none_outside_a_git_repo(tmp_path):
