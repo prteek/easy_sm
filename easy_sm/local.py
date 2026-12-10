@@ -17,19 +17,20 @@ from easy_sm.image import PLATFORM, ImageError
 LOCAL_DIR = ".easy_sm"  # model and outputs of local runs, inside the project
 
 
-def local_paths(project_dir: Path) -> tuple[Path, Path]:
-    """(model dir, output dir) inside .easy_sm/, without creating anything."""
+def local_paths(project_dir: Path, model: str | None = None) -> tuple[Path, Path]:
+    """(model dir, output dir) inside .easy_sm/, without creating anything. With a model name the
+    model dir is .easy_sm/models/NAME, so training one model doesn't erase another."""
     base = (project_dir / LOCAL_DIR).resolve()
-    return base / "model", base / "output"
+    return (base / "models" / model if model else base / "model"), base / "output"
 
 
-def local_dirs(project_dir: Path) -> tuple[Path, Path]:
+def local_dirs(project_dir: Path, model: str | None = None) -> tuple[Path, Path]:
     """Create .easy_sm/ (ignored by git) and return (model dir, output dir)."""
-    base = (project_dir / LOCAL_DIR).resolve()
-    (base / "model").mkdir(parents=True, exist_ok=True)
-    (base / "output").mkdir(parents=True, exist_ok=True)
-    (base / ".gitignore").write_text("*\n")  # like .pytest_cache: the folder ignores itself
-    return base / "model", base / "output"
+    model_dir, output_dir = local_paths(project_dir, model)
+    model_dir.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (project_dir / LOCAL_DIR / ".gitignore").write_text("*\n")  # like .pytest_cache: the folder ignores itself
+    return model_dir, output_dir
 
 
 def empty(folder: Path) -> None:

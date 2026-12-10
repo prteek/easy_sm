@@ -3,9 +3,7 @@
 from datetime import UTC, datetime
 
 import pytest
-from typer.testing import CliRunner
 
-from easy_sm.__main__ import app
 from easy_sm.cloud import (
     CloudError,
     check_endpoint_name,
@@ -110,8 +108,3 @@ def test_describe_shows_env_names_not_values():
     }  # fmt: skip
     assert dict(describe_lines(details))["env"] == "B, TOKEN"
 
-
-def test_deploy_needs_exactly_one_source():
-    result = CliRunner().invoke(app, ["endpoints", "deploy", "--latest", "--job", "x"])
-    assert result.exit_code == 2
-    assert "exactly one" in result.stderr

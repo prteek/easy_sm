@@ -24,7 +24,7 @@ uv venv -p 3.13 && uv pip install -e . --group dev   # dev setup
 .venv/bin/easy_sm --help
 ```
 
-## What exists (2.2.0)
+## What exists (3.0.0)
 
 ```
 easy_sm/
@@ -32,14 +32,16 @@ easy_sm/
 ├── __main__.py        # Typer app: --config, init, env, build, push, train/run (cloud or --local), endpoints deploy/invoke/ls/describe/delete, serve --local,
 │                      #   jobs ls/inspect/logs/cancel/artifacts, data upload, dockerfile, skill;
 │                      #   --dry-run (train, run, push, deploy), --format json (env, jobs ls/inspect, endpoints ls/describe)
-├── config.py          # easy_sm.toml loading/validation, SETTINGS table, Config.resolve()
+├── config.py          # easy_sm.toml loading/validation, SETTINGS table, Config.resolve();
+│                      #   [models.NAME] tables (env/instance/count) → Config.for_model() folds one into [train] + EASY_SM_MODEL
 ├── init.py            # create_project(): copies scaffold/, never overwrites
 ├── skill.md           # agent guide written by `easy_sm skill`; tests/test_agents.py fails if a command is missing from it
-├── image.py           # image_files() → hash tag + build folder; generated uv Dockerfile; build()
-├── local.py           # docker run argv builders (train/run/serve; AWS credentials as `-e NAME` only), parse_env, invoke(); .easy_sm/
+├── image.py           # image_files() → hash tag + build folder; generated uv Dockerfile; build(); git_commit() (sha, -dirty for changes in TRAINING_FILES or the config)
+├── local.py           # docker run argv builders (train/run/serve; AWS credentials as `-e NAME` only), parse_env, invoke(); .easy_sm/ (--model: .easy_sm/models/NAME)
 ├── cloud.py           # boto3: session (default credential chain), ECR push, Create*Job requests, follow() logs,
 │                      #   endpoints: model/config requests, deploy + wait + deploy_outcome, invoke, ls, describe, delete
-│                      #   jobs: is_own, job_rows, inspect_lines, find_job, stop_job; upload_plan + upload
+│                      #   jobs: is_own, job_rows, inspect_lines, find_job, job_tags, stop_job; upload_plan + upload
+│                      #   lineage: training_tags (easy_sm:model, easy_sm:git-commit); latest_model_search/latest_model_job (deploy --model)
 │                      #   container_credentials: current boto3 credentials for --local containers
 ├── runtime/           # runs INSIDE the image as top-level `runtime`: stdlib only, relative imports
 │   ├── __init__.py    # /opt/ml paths, load_from() to import user code from src/

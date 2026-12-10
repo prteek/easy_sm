@@ -146,3 +146,24 @@ def _succeeds(command: list[str]) -> bool:
         return subprocess.run(command, capture_output=True, check=False).returncode == 0
     except FileNotFoundError as e:
         raise ImageError(f"'{command[0]}' is not installed or not on PATH") from e
+
+
+# What a training job depends on besides the image's own files: the config sets its env and size.
+TRAINING_FILES = ("src", "pyproject.toml", "uv.lock", "Dockerfile")
+
+
+def git_commit(project_dir: Path, config_file: str = "easy_sm.toml") -> str | None:
+    """HEAD's sha, with '-dirty' if a file that training uses (TRAINING_FILES or the config file)
+    is changed or untracked; None outside a git repo (or without git). Other files, such as logs
+    or notes, don't count. Recorded on training jobs, so a model can be traced to its code."""
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=project_dir, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    try:
+        sha = git("rev-parse", "HEAD")
+        dirty = git("status", "--porcelain", "--", *TRAINING_FILES, config_file)
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+    return f"{sha}-dirty" if dirty else sha
