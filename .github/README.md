@@ -110,6 +110,8 @@ Your script lives in `src/`, and everything after its name is passed straight to
 | `easy_sm endpoints deploy --model NAME` | Serve the newest trained model of one of your models |
 | `easy_sm endpoints serve --local` | Serve a locally trained model |
 | `easy_sm endpoints invoke -d DATA` | Ask for one prediction |
+| `easy_sm endpoints deploy --variants` | Serve several models on one endpoint, splitting requests by weight |
+| `easy_sm endpoints traffic --weight NAME=N` · `rollback` | Change the split, or go back to the previous deploy |
 | `easy_sm endpoints ls` · `describe` · `delete NAME` | See and remove endpoints |
 
 **Keep an eye on things**
@@ -167,6 +169,29 @@ def train(input_dir: str, model_dir: str) -> None:
 ```
 
 Save everything prediction needs, including which model it is, into `model_dir`: the endpoint doesn't get `EASY_SM_MODEL`. Locally each model has its own folder, `.easy_sm/models/NAME`; serve one with `easy_sm endpoints serve --local --model NAME`. On SageMaker, `easy_sm endpoints deploy --model NAME` deploys the newest completed job of that model. Every training job is tagged with its model and git commit (ending in `-dirty` if `src/`, `pyproject.toml`, `uv.lock`, `Dockerfile` or `easy_sm.toml` had uncommitted changes); `easy_sm jobs inspect JOB` shows both.
+
+## Several models on one endpoint
+
+To try a new model on part of your traffic, list the variants under `[endpoint]`. Each one serves a model's newest completed training job (`model = "NAME"`) or a given job (`job = "JOB"`):
+
+```toml
+[endpoint.variants.control]
+model = "baseline"
+weight = 80
+
+[endpoint.variants.treatment]
+model = "lightgbm"
+weight = 20
+```
+
+```bash
+easy_sm endpoints deploy --variants                       # both models, 80% / 20% of requests
+easy_sm endpoints invoke --variant treatment -d @x.json   # ask one variant directly
+easy_sm endpoints traffic --weight control=50 --weight treatment=50
+easy_sm endpoints rollback                                # back to the config before the last deploy
+```
+
+Weights are relative, and `traffic` changes them in place without starting new instances. `rollback` goes back to the endpoint's previous config with that config's weights. SageMaker splits requests at random, so the same customer can reach different variants; if each customer must keep one variant, pick it in your application and send it with `--variant` (`TargetVariant` in the AWS SDK). Each variant runs its own instances (`instance` and `count` per variant; serverless endpoints take one model).
 
 ## Customise the image
 
@@ -246,7 +271,7 @@ And this permissions policy, with `REGION`, `ACCOUNT` and `APP` (your `app_name`
 - `iam:PassRole` on the SageMaker role
 - ECR: `ecr:GetAuthorizationToken`, `DescribeRepositories`, `CreateRepository`, `DescribeImages`, and push (`BatchCheckLayerAvailability`, `InitiateLayerUpload`, `UploadLayerPart`, `CompleteLayerUpload`, `PutImage`)
 - S3: `s3:ListBucket`, `s3:PutObject`, and `s3:CreateBucket` if the default bucket doesn't exist yet
-- SageMaker: create, describe, list and stop training and processing jobs; `sagemaker:AddTags` (training jobs are tagged with their model and git commit), `sagemaker:ListTags` (`jobs inspect`), `sagemaker:Search` (`endpoints deploy --model`); create and describe models and endpoint configs; create, update, describe, list, invoke and delete endpoints; delete endpoint configs (only with `--delete-config`)
+- SageMaker: create, describe, list and stop training and processing jobs; `sagemaker:AddTags` (training jobs are tagged with their model and git commit), `sagemaker:ListTags` (`jobs inspect`), `sagemaker:Search` (`endpoints deploy --model`, `--variants`); `sagemaker:UpdateEndpointWeightsAndCapacities` (`endpoints traffic`); `sagemaker:AddTags` and `sagemaker:ListTags` on endpoint configs (deploy records the previous config, `endpoints rollback` reads it); create and describe models and endpoint configs; create, update, describe, list, invoke and delete endpoints; delete endpoint configs (only with `--delete-config`)
 - CloudWatch Logs: `logs:DescribeLogStreams`, `logs:GetLogEvents`
 
 </details>

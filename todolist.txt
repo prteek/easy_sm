@@ -1,7 +1,9 @@
 NOW:
   ✔ 3.0.0: named models ([models.NAME], train/serve/deploy --model, deploy --tarball), git-commit and model tags on training jobs (215 tests) @dev @done(26-12-10)
   ✔ 3.0.0 AWS checks (personal account, scratch app mm): job mm-20261210-075107-ff9d781678b2 (--model double, 1m 29s) tagged easy_sm:model=double and easy_sm:git-commit=<sha>-dirty (untracked job.txt/train.log made it dirty; the check is now limited to src/, pyproject.toml, uv.lock, Dockerfile and the config file; ECR repo mm and s3 …/mm/ deleted after); jobs inspect shows both; deploy --model double --dry-run found it via Search; --model baseline (no job) failed with the hint. Personal profile had the permissions; a minimal policy was not tried @dev @done(26-12-10)
-  ☐ 3.0.0: release (PR, CI green, tag v3.0.0) @me
+  ✔ 3.0.0 released (PR #20), 3.0.1 released (PR #21: bracketed words in --help) @done(26-12-10)
+  ☐ 3.1.0: variants (deploy --variants, traffic, rollback, invoke --variant, describe per variant) @dev @started(26-12-10)
+  ✔ 3.1.0 AWS checks (personal account): deploy --model baseline (123 s), then deploy --variants control 80 / treatment 20 (142 s); describe showed 80%/20% and each variant's job; invoke --variant control 5.05, treatment 10.1; 10 weighted calls 9/1; traffic 50/50 in place (92 s, same config, 20 calls 12/8); unknown variant and all-zero weights refused; rollback returned to the single-model config (139 s), a second rollback said no earlier config. All deleted after @dev @done(26-12-10)
 
 HYPOTHESES:
 

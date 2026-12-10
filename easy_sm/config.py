@@ -67,6 +67,12 @@ MODEL_NAME_MAX_LENGTH = 32
 # Set by easy_sm in the training container of `train --model NAME`, so src/train.py can pick the model.
 MODEL_ENV = "EASY_SM_MODEL"
 
+# [endpoint.variants.NAME] tables: several models behind one endpoint (endpoints deploy --variants).
+VARIANT_SETTINGS: dict[str, type | tuple[type, ...]] = {
+    "model": str, "job": str, "weight": (int, float), "instance": str, "count": int,
+}
+VARIANT_NAME_PATTERN = re.compile(r"[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}")  # SageMaker's VariantName rule
+
 
 class ConfigError(Exception):
     """easy_sm.toml is missing or invalid."""
@@ -77,6 +83,7 @@ class Config:
     path: Path
     values: dict[str, Any]  # only what the file sets, keyed "section.name"
     models: dict[str, dict[str, Any]] = field(default_factory=dict)  # [models.NAME] tables
+    variants: dict[str, dict[str, Any]] = field(default_factory=dict)  # [endpoint.variants.NAME] tables
 
     def resolve(
         self, key: str, flag: Any = None, env: Mapping[str, str] = os.environ
@@ -99,9 +106,7 @@ class Config:
         """This config with [models.NAME] folded into [train]: its instance and count replace
         the train values, its env is merged over train.env, and EASY_SM_MODEL names the model."""
         if name not in self.models:
-            known = ", ".join(sorted(self.models))
-            hint = f"Models in {self.path.name}: {known}" if known else f"Add a [models.{name}] table to {self.path.name}"
-            raise ConfigError(f"No model '{name}'. {hint}")
+            raise ConfigError(_no_model(self.path.name, name, self.models))
         model = self.models[name]
         values = dict(self.values)
         for key in ("instance", "count"):
@@ -129,6 +134,8 @@ def load(path: Path) -> Config:
         raise ConfigError(f"{path}: {e}") from e
 
     models = _load_models(path, data.pop("models", {}))
+    endpoint = data.get("endpoint")
+    variants = _load_variants(path, endpoint.pop("variants", {}) if isinstance(endpoint, dict) else {}, models)
     values = _flatten(data)
     for key, value in values.items():
         if key in RETIRED:
@@ -151,7 +158,47 @@ def load(path: Path) -> Config:
     if MODEL_ENV in values.get("train.env", {}):
         raise ConfigError(f"{path}: train.env can't set {MODEL_ENV}: easy_sm sets it from train --model")
 
-    return Config(path, values, models)
+    return Config(path, values, models, variants)
+
+
+def _no_model(file: str, name: str, models: Mapping[str, Any]) -> str:
+    known = ", ".join(sorted(models))
+    return f"No model '{name}'. " + (f"Models in {file}: {known}" if known else f"Add a [models.{name}] table to {file}")
+
+
+def _load_variants(path: Path, tables: Any, models: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Check the [endpoint.variants.NAME] tables; return them with weight and count defaulting to 1.
+    instance is left out when not set: it defaults to endpoint.instance, resolved at deploy."""
+    if not isinstance(tables, dict):
+        raise ConfigError(f"{path}: endpoint.variants should be tables, e.g. [endpoint.variants.control]")
+    variants: dict[str, dict[str, Any]] = {}
+    for name, table in tables.items():
+        key = f"endpoint.variants.{name}"
+        if not VARIANT_NAME_PATTERN.fullmatch(name):
+            raise ConfigError(
+                f"{path}: invalid variant name '{name}': letters, digits and hyphens (not at the start or "
+                "end), at most 63 characters (SageMaker's rule), e.g. 'control'"
+            )
+        if not isinstance(table, dict):
+            raise ConfigError(f"{path}: {key} should be a table: [{key}]")
+        for setting, value in table.items():
+            expected = VARIANT_SETTINGS.get(setting)
+            if expected is None:
+                raise ConfigError(f"{path}: unknown setting '{key}.{setting}' (allowed: {', '.join(VARIANT_SETTINGS)})")
+            if isinstance(value, bool) or not isinstance(value, expected):
+                raise ConfigError(f"{path}: '{key}.{setting}' should be {_type_name(expected)}, got {type(value).__name__}")
+        if ("model" in table) == ("job" in table):
+            raise ConfigError(f"{path}: {key} needs exactly one of model or job, e.g. model = \"baseline\"")
+        if "model" in table and table["model"] not in models:
+            raise ConfigError(f"{path}: {key}: " + _no_model(path.name, table["model"], models))
+        if table.get("weight", 1) < 0:
+            raise ConfigError(f"{path}: '{key}.weight' must not be below 0")
+        variants[name] = {"weight": 1, "count": 1, **table}
+    return variants
+
+
+def _type_name(expected: type | tuple[type, ...]) -> str:
+    return "a number" if isinstance(expected, tuple) else expected.__name__
 
 
 def _load_models(path: Path, tables: Any) -> dict[str, dict[str, Any]]:

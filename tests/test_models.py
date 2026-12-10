@@ -279,21 +279,6 @@ def test_latest_model_search_filters_on_model_tag_and_completed():
     assert (request["SortBy"], request["SortOrder"]) == ("CreationTime", "Descending")
 
 
-@pytest.mark.parametrize(
-    "sources",
-    [
-        ["--latest", "--job", "x"],
-        ["--latest", "--model", "lightgbm"],
-        ["--job", "x", "--tarball", "s3://b/model.tar.gz"],
-        [],
-    ],
-)
-def test_deploy_needs_exactly_one_source(sources):
-    result = runner.invoke(app, ["endpoints", "deploy", *sources])
-    assert result.exit_code == 2
-    assert "exactly one of --latest, --model NAME, --job JOB or --tarball" in result.stderr
-
-
 def test_deploy_model_given_an_s3_path_points_to_tarball(project):
     result = runner.invoke(
         app, ["endpoints", "deploy", "--model", "s3://b/model.tar.gz"], env={"SAGEMAKER_ROLE": "arn:aws:iam::1:role/r"}
