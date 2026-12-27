@@ -4,15 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from easy_sm.errors import ImageError
-from easy_sm.image import (
-    build_command,
-    dockerfile,
-    image_files,
-    image_hash,
-    python_version,
-    write_context,
-)
+from easy_sm.docker import Docker
+from easy_sm.errors import DockerError, ImageError
+from easy_sm.image import Image
 from easy_sm.project import Project
 
 
@@ -23,8 +17,12 @@ def project(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def image_of(project: Path) -> Image:
+    return Image.of(Project.open(project / "easy_sm.toml"))
+
+
 def tag_of(project: Path) -> str:
-    return image_hash(image_files(project))
+    return image_of(project).hash
 
 
 # --- when the tag changes ---
@@ -74,53 +72,84 @@ def test_renaming_a_file_changes_the_tag(project):
 
 
 def test_build_folder_has_code_runtime_dependencies_and_dockerfile(project):
-    names = set(image_files(project))
+    names = set(image_of(project).files)
     assert {"pyproject.toml", "uv.lock", "Dockerfile", "src/train.py", "src/predict.py"} <= names
     assert "runtime/__main__.py" in names
     assert not any(name.startswith("data/") for name in names)
 
 
 def test_build_folder_matches_the_files(project, tmp_path):
-    files = image_files(project)
+    image = image_of(project)
     dest = tmp_path / "context"
-    write_context(files, dest)
-    assert (dest / "src" / "train.py").read_bytes() == files["src/train.py"]
+    image.write_to(dest)
+    assert (dest / "src" / "train.py").read_bytes() == image.files["src/train.py"]
 
 
 def test_own_dockerfile_replaces_the_generated_one(project):
     before = tag_of(project)
     (project / "Dockerfile").write_text("FROM python:3.13\n")
-    assert image_files(project)["Dockerfile"] == b"FROM python:3.13\n"
+    assert image_of(project).files["Dockerfile"] == b"FROM python:3.13\n"
     assert tag_of(project) != before
 
 
 def test_missing_lock_file_is_an_error(project):
     (project / "uv.lock").unlink()
     with pytest.raises(ImageError, match="uv lock"):
-        image_files(project)
+        image_of(project)
 
 
 # --- Dockerfile and build command ---
 
 
 def test_python_version_comes_from_requires_python(project):
-    assert python_version(project) == "3.13"
+    assert Project.open(project / "easy_sm.toml").python_version == "3.13"
 
 
 def test_python_version_file_wins(project):
     (project / ".python-version").write_text("3.12\n")
-    assert python_version(project) == "3.12"
+    assert Project.open(project / "easy_sm.toml").python_version == "3.12"
 
 
 def test_dockerfile_installs_dependencies_before_copying_code():
-    text = dockerfile("3.13")
+    text = Image.dockerfile("3.13")
     assert text.startswith("FROM python:3.13-slim")
     assert text.index("uv sync") < text.index("COPY src/")
     assert 'ENTRYPOINT ["python", "-m", "runtime"]' in text
 
 
 def test_build_command_targets_sagemakers_x86_machines():
-    command = build_command(Path("/tmp/ctx"), "churn:abc123")
+    command = Docker().build_command(Path("/tmp/ctx"), "churn:abc123")
     assert command[:3] == ["docker", "buildx", "build"]
     assert "linux/amd64" in command
     assert command[-3:] == ["-t", "churn:abc123", "/tmp/ctx"]
+
+
+# --- without Docker ---
+
+
+@pytest.fixture
+def no_docker(tmp_path, monkeypatch):
+    """A PATH with no programs on it, like a machine without Docker."""
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+
+
+def test_the_tag_needs_no_docker(project, no_docker):
+    assert image_of(project).tag == f"churn:{tag_of(project)}"
+
+
+def test_missing_docker_is_an_error_that_says_so(no_docker):
+    with pytest.raises(DockerError, match="'docker' is not installed or not on PATH"):
+        Docker().has_image("churn:abc")
+
+
+def test_whether_an_image_exists_is_unknown_without_docker(project, no_docker):
+    assert image_of(project).exists(Docker()) is None
+
+
+def test_the_image_keeps_the_files_it_was_read_from(project):
+    """The tag and the build use the same bytes, even if a file is edited in between."""
+    image = image_of(project)
+    before = image.tag
+    (project / "src" / "train.py").write_text("changed\n")
+    assert image.tag == before
+    assert image_of(project).tag != before

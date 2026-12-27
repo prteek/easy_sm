@@ -1,73 +1,10 @@
-"""Run the project's image with local Docker, laid out the way SageMaker lays it out.
+"""Small helpers of `run` and `endpoints invoke`. Moves to the job and endpoint classes."""
 
-The *_command functions only build the `docker run` argument list; docker() runs one.
-"""
-
-import os
-import subprocess
-import sys
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
 from pathlib import Path
 
-from easy_sm.errors import ImageError, InvalidValue
-from easy_sm.image import PLATFORM
-
-
-def docker_run(passed: Sequence[str] = ()) -> list[str]:
-    """`-e NAME` without a value makes docker copy NAME from its own environment, so secrets
-    (AWS credentials) never appear in the command line, the process list or --dry-run output."""
-    args = ["docker", "run", "--rm", "--platform", PLATFORM]
-    for name in passed:
-        args += ["-e", name]
-    return args
-
-
-def env_args(env: dict[str, str]) -> list[str]:
-    """{"A": "1"} → ["-e", "A=1"]: one argument each, so a value can't become a docker flag."""
-    args: list[str] = []
-    for key, value in env.items():
-        args += ["-e", f"{key}={value}"]
-    return args
-
-
-def train_command(
-    tag: str, data_dir: Path, model_dir: Path, output_dir: Path, passed: Sequence[str] = (),
-    env: dict[str, str] | None = None,
-) -> list[str]:
-    return [
-        *docker_run(passed),
-        "-v", f"{data_dir.resolve()}:/opt/ml/input/data/training:ro",
-        "-v", f"{model_dir.resolve()}:/opt/ml/model",
-        "-v", f"{output_dir.resolve()}:/opt/ml/output",
-        *env_args(env or {}),
-        tag, "train",
-    ]  # fmt: skip
-
-
-def run_command(
-    tag: str, data_dir: Path, output_dir: Path, env: dict[str, str], command: list[str], passed: Sequence[str] = ()
-) -> list[str]:
-    return [
-        *docker_run(passed),
-        "-v", f"{data_dir.resolve()}:/opt/ml/processing/input:ro",
-        "-v", f"{output_dir.resolve()}:/opt/ml/processing/output",
-        *env_args(env),
-        tag, "run", *command,
-    ]  # fmt: skip
-
-
-def serve_command(
-    tag: str, model_dir: Path, port: int, passed: Sequence[str] = (), env: dict[str, str] | None = None
-) -> list[str]:
-    return [
-        *docker_run(passed),
-        "-p", f"127.0.0.1:{port}:8080",  # reachable from this machine only
-        "-v", f"{model_dir.resolve()}:/opt/ml/model:ro",
-        *env_args(env or {}),
-        tag, "serve",
-    ]  # fmt: skip
+from easy_sm.errors import EasySmError, InvalidValue
 
 
 def parse_env(pairs: list[str]) -> dict[str, str]:
@@ -104,16 +41,6 @@ def invoke(port: int, body: bytes, content_type: str) -> tuple[int, bytes]:
     except urllib.error.HTTPError as e:
         return e.code, e.read()
     except urllib.error.URLError as e:
-        raise ImageError(
+        raise EasySmError(
             f"Nothing answering on port {port}. Start it with 'easy_sm endpoints serve --local'."
         ) from e
-
-
-def docker(command: list[str], secrets: dict[str, str] | None = None) -> int:
-    """Run docker with its output on stderr; return the container's exit code. secrets are added
-    to docker's environment only, for the `-e NAME` arguments to pick up."""
-    env = {**os.environ, **secrets} if secrets else None
-    try:
-        return subprocess.run(command, stdout=sys.stderr, env=env, check=False).returncode
-    except FileNotFoundError as e:
-        raise ImageError("'docker' is not installed or not on PATH") from e

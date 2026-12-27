@@ -8,10 +8,13 @@ from typing import Annotated, Any
 
 import typer
 
-from easy_sm import cloud, image, local
+from easy_sm import cloud, local
 from easy_sm.config import CONFIG_FILE, SETTINGS, Config
+from easy_sm.containers import Container, RunContainer, ServeContainer, TrainContainer
+from easy_sm.docker import Docker
 from easy_sm.errors import EasySmError, ImageError, StillRunning, UsageError
 from easy_sm.handler import HANDLED, ErrorHandlingGroup, Run
+from easy_sm.image import Image
 from easy_sm.output import Format, JsonOutput, Output
 from easy_sm.project import Project
 
@@ -63,14 +66,17 @@ def open_project(ctx: typer.Context) -> Project:
     return Project.open(ctx.obj.config_path)
 
 
-def build_image(cfg: Config) -> str:
-    """Build the image if the code changed; return its tag."""
-    return image.build(cfg.path.parent, cfg.get("app_name"))
+def build_image(project: Project, docker: Docker) -> Image:
+    """Build the image if the code changed; return it."""
+    project.lock()
+    image = Image.of(project)
+    image.build(docker)
+    return image
 
 
-def docker_or_exit(command: list[str], secrets: dict[str, str] | None = None) -> None:
+def run_or_exit(container: Container, docker: Docker) -> None:
     """Run a container; exit with its exit code if that isn't 0."""
-    code = local.docker(command, secrets)
+    code = container.run(docker)
     if code != 0:
         raise typer.Exit(code)
 
@@ -91,10 +97,11 @@ def init(
 def env(ctx: typer.Context, fmt: FormatOption = Format.table) -> None:
     """Show every setting, its value and where the value came from."""
     output = use_format(ctx, fmt)
-    cfg = open_project(ctx).config
+    project = open_project(ctx)
+    cfg = project.config
     rows: list[tuple[str, Any, str]] = []
     try:
-        rows.append(("image", image.image_tag(cfg.path.parent, cfg.get("app_name")), "computed"))
+        rows.append(("image", Image.of(project).tag, "computed"))
     except ImageError:
         rows.append(("image", None, "run 'easy_sm build'"))
     try:
@@ -118,35 +125,35 @@ def env(ctx: typer.Context, fmt: FormatOption = Format.table) -> None:
 @app.command()
 def build(ctx: typer.Context) -> None:
     """Build the project's Docker image (skipped if this exact image already exists) and print its tag."""
-    typer.echo(build_image(open_project(ctx).config))
+    typer.echo(build_image(open_project(ctx), ctx.obj.docker).tag)
 
 
-def image_plan(cfg: Config, s: Any = None, account: str | None = None) -> dict[str, Any]:
+def image_plan(project: Project, docker: Docker, s: Any = None, account: str | None = None) -> dict[str, Any]:
     """For --dry-run: the image tag the code would get, and whether build/push would happen.
     Read-only: never runs uv lock, docker build or docker push."""
     try:
-        tag = image.image_tag(cfg.path.parent, cfg.get("app_name"))
+        image = Image.of(project)
     except ImageError as e:
         raise ImageError(f"{e} (--dry-run never runs uv lock; run 'uv lock' or 'easy_sm build' first)") from e
-    exists = image.exists_locally(tag)
-    plan: dict[str, Any] = {"tag": tag, "build": None if exists is None else not exists}
+    exists = image.exists(docker)
+    plan: dict[str, Any] = {"tag": image.tag, "build": None if exists is None else not exists}
     if s is not None and account:
-        plan["uri"] = cloud.ecr_uri(account, s.region_name, tag)
-        plan["push"] = not cloud.in_ecr(s, tag)
+        plan["uri"] = cloud.ecr_uri(account, s.region_name, image.tag)
+        plan["push"] = not cloud.in_ecr(s, image.tag)
     return plan
 
 
 @app.command()
 def push(ctx: typer.Context, dry_run: DryRunFlag = False) -> None:
     """Build the image if needed, push it to ECR (skipped if already there) and print its URI."""
-    cfg = open_project(ctx).config
+    project, docker = open_project(ctx), ctx.obj.docker
     if dry_run:
-        s = cloud.session(cfg)
-        JsonOutput().show({"command": "push", "dry_run": True, "image": image_plan(cfg, s, cloud.account_id(s))})
+        s = cloud.session(project.config)
+        JsonOutput().show({"command": "push", "dry_run": True, "image": image_plan(project, docker, s, cloud.account_id(s))})
         return
-    tag = build_image(cfg)
-    s = cloud.session(cfg)
-    typer.echo(cloud.push(s, cloud.account_id(s), tag))
+    tag = build_image(project, docker).tag
+    s = cloud.session(project.config)
+    typer.echo(cloud.push(s, cloud.account_id(s), tag, docker))
 
 
 def reject_cloud_options(**options: object) -> None:
@@ -157,7 +164,8 @@ def reject_cloud_options(**options: object) -> None:
 
 
 def run_cloud_job(
-    cfg: Config,
+    project: Project,
+    docker: Docker,
     kind: str,
     make_request: Callable[[str, str, str], dict[str, Any]],
     no_wait: bool,
@@ -165,22 +173,23 @@ def run_cloud_job(
     dry_run: bool = False,
 ) -> None:
     """Build and push the image, start the job, print its name, then follow it to the end."""
+    cfg = project.config
     if dry_run:
         s = cloud.session(cfg)
         role = cfg.get("aws.role")
         if not role:
             raise EasySmError("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
-        plan = image_plan(cfg, s, cloud.account_id(s))
+        plan = image_plan(project, docker, s, cloud.account_id(s))
         request = make_request(cloud.job_name(plan["tag"], cloud.now()), plan["uri"], role)
         JsonOutput().show({"command": "train" if kind == "training" else "run", "dry_run": True,
                            "image": plan, "request": request})  # fmt: skip
         return
-    tag = build_image(cfg)
+    tag = build_image(project, docker).tag
     s = cloud.session(cfg)
     role = cfg.get("aws.role")
     if not role:
         raise EasySmError("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
-    uri = cloud.push(s, cloud.account_id(s), tag)
+    uri = cloud.push(s, cloud.account_id(s), tag, docker)
     name = cloud.job_name(tag, cloud.now())
     cloud.start(s, kind, make_request(name, uri, role))
     typer.echo(name)  # stdout: just the job name, so $(easy_sm train) works
@@ -228,7 +237,7 @@ def train(
     With --model NAME, \\[models.NAME] overrides \\[train] and the container gets EASY_SM_MODEL=NAME.
     On SageMaker, prints the job name and streams the logs. With --local, prints the model folder.
     """
-    project = open_project(ctx).for_model(model)
+    project, docker = open_project(ctx).for_model(model), ctx.obj.docker
     cfg = project.config
     if is_local:
         reject_cloud_options(
@@ -237,22 +246,23 @@ def train(
         data_dir = project.folder(input_path or "data")
         if not data_dir.is_dir():
             raise EasySmError(f"{data_dir} not found")
+        plan = image_plan(project, docker) if dry_run else {}
+        container = TrainContainer(
+            tag=plan["tag"] if dry_run else build_image(project, docker).tag,
+            env=cfg.get("train.env") or {},
+            credentials=cloud.container_credentials(cfg.get("aws.region")),
+            data_dir=data_dir,
+            model_dir=project.model_dir(model),
+            output_dir=project.output_dir,
+        )
         if dry_run:
-            plan = image_plan(cfg)
-            names = list(cloud.container_credentials(cfg.get("aws.region")))
             JsonOutput().show({"command": "train --local", "dry_run": True, "image": plan,
-                               "docker": local.train_command(plan["tag"], data_dir, project.model_dir(model), project.output_dir, names,
-                                                             cfg.get("train.env"))})  # fmt: skip
+                               "docker": container.command()})  # fmt: skip
             return
-        tag = build_image(cfg)
         project.make_local_dirs(model)
         project.empty_model_dir(model)
-        secrets = cloud.container_credentials(cfg.get("aws.region"))
-        command = local.train_command(
-            tag, data_dir, project.model_dir(model), project.output_dir, list(secrets), cfg.get("train.env")
-        )
-        docker_or_exit(command, secrets)
-        typer.echo(project.model_dir(model))
+        run_or_exit(container, docker)
+        typer.echo(container.model_dir)
         return
 
     input_s3 = cfg.get("train.input", input_path) or s3_default(cfg, "data", create=not dry_run)
@@ -267,7 +277,7 @@ def train(
             input_s3, output_s3, seconds, cfg.get("train.env"), tags,
         )  # fmt: skip
 
-    run_cloud_job(cfg, "training", request, no_wait, quiet, dry_run)
+    run_cloud_job(project, docker, "training", request, no_wait, quiet, dry_run)
 
 
 @app.command(context_settings={"allow_interspersed_args": False})
@@ -290,24 +300,28 @@ def run(
 
     easy_sm options go before the command; everything after it is passed to the command.
     """
-    project = open_project(ctx)
+    project, docker = open_project(ctx), ctx.obj.docker
     cfg = project.config
     project.check_script(command)
     env_vars = {**(cfg.get("run.env") or {}), **local.parse_env(env_pairs or [])}
 
     if is_local:
         reject_cloud_options(instance=instance, timeout=timeout, no_wait=no_wait, quiet=quiet)
+        plan = image_plan(project, docker) if dry_run else {}
+        container = RunContainer(
+            tag=plan["tag"] if dry_run else build_image(project, docker).tag,
+            env=env_vars,
+            credentials=cloud.container_credentials(cfg.get("aws.region")),
+            data_dir=project.data_dir,
+            output_dir=project.output_dir,
+            program=command,
+        )
         if dry_run:
-            plan = image_plan(cfg)
-            names = list(cloud.container_credentials(cfg.get("aws.region")))
             JsonOutput().show({"command": "run --local", "dry_run": True, "image": plan,
-                               "docker": local.run_command(plan["tag"], project.data_dir, project.output_dir, env_vars,
-                                                           command, names)})  # fmt: skip
+                               "docker": container.command()})  # fmt: skip
             return
-        tag = build_image(cfg)
         project.make_local_dirs()
-        secrets = cloud.container_credentials(cfg.get("aws.region"))
-        docker_or_exit(local.run_command(tag, project.data_dir, project.output_dir, env_vars, command, list(secrets)), secrets)
+        run_or_exit(container, docker)
         return
 
     seconds = cloud.parse_timeout(cfg.get("run.timeout", timeout))
@@ -318,7 +332,7 @@ def run(
             cfg.get("run.input"), cfg.get("run.output"), seconds,
         )  # fmt: skip
 
-    run_cloud_job(cfg, "processing", request, no_wait, quiet, dry_run)
+    run_cloud_job(project, docker, "processing", request, no_wait, quiet, dry_run)
 
 
 @endpoints.command()
@@ -328,7 +342,7 @@ def serve(
     """Serve the model trained with 'train --local' on 127.0.0.1. Ctrl-C stops it."""
     if not is_local:
         raise UsageError("serve only runs locally: use 'easy_sm endpoints serve --local'")
-    project = open_project(ctx)
+    project, docker = open_project(ctx), ctx.obj.docker
     cfg = project.config
     project.for_model(model)  # only checks the name: serving uses [endpoint], not [train]
     project.make_local_dirs(model)
@@ -336,11 +350,17 @@ def serve(
     if not any(model_dir.iterdir()):
         train_cmd = "easy_sm train --local" + (f" --model {model}" if model else "")
         raise EasySmError(f"{model_dir} is empty. Run '{train_cmd}' first.")
-    tag = build_image(cfg)
+    tag = build_image(project, docker).tag
     typer.echo(f"Serving {tag} on http://127.0.0.1:{port} (Ctrl-C to stop)", err=True)
     try:
-        secrets = cloud.container_credentials(cfg.get("aws.region"))
-        docker_or_exit(local.serve_command(tag, model_dir, port, list(secrets), cfg.get("endpoint.env")), secrets)
+        container = ServeContainer(
+            tag=tag,
+            env=cfg.get("endpoint.env") or {},
+            credentials=cloud.container_credentials(cfg.get("aws.region")),
+            model_dir=model_dir,
+            port=port,
+        )
+        run_or_exit(container, docker)
     except KeyboardInterrupt:
         pass  # Ctrl-C also reaches docker, which stops the container
 
@@ -353,17 +373,18 @@ def endpoint_name(cfg: Config, name: str | None) -> str:
 
 
 def single_deploy(
-    cfg: Config, s: Any, endpoint: str, role: str, latest: bool, model: str | None, job: str | None,
+    project: Project, docker: Docker, s: Any, endpoint: str, role: str, latest: bool, model: str | None, job: str | None,
     tarball: str | None, instance: str | None, dry_run: bool,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     """(models, endpoint config, source) for one model: a job, the newest job, or an S3 tarball."""
+    cfg = project.config
     if tarball:
         cloud.check_s3_has_data(s, tarball, "Check the path; easy_sm jobs artifacts JOB prints a job's model")
         if dry_run:
-            plan = image_plan(cfg, s, cloud.account_id(s))
+            plan = image_plan(project, docker, s, cloud.account_id(s))
             image_uri, source = plan["uri"], {"tarball": tarball, "image": plan}
         else:
-            image_uri, source = cloud.push(s, cloud.account_id(s), build_image(cfg)), {"tarball": tarball}
+            image_uri, source = cloud.push(s, cloud.account_id(s), build_image(project, docker).tag, docker), {"tarball": tarball}
         model_s3 = tarball
     else:
         if job:
@@ -449,7 +470,9 @@ def deploy(
     if variants:
         models, config, source = variants_deploy(cfg, s, endpoint, role, instance)
     else:
-        models, config, source = single_deploy(cfg, s, endpoint, role, latest, model, job, tarball, instance, dry_run)
+        models, config, source = single_deploy(
+            project, ctx.obj.docker, s, endpoint, role, latest, model, job, tarball, instance, dry_run
+        )
     if dry_run:
         action = "update" if cloud.find_endpoint(s, endpoint) else "create"
         JsonOutput().show({"command": "endpoints deploy", "dry_run": True, "endpoint": endpoint, "action": action,
@@ -694,8 +717,7 @@ def dockerfile_command(ctx: typer.Context) -> None:
     Customise it with: easy_sm dockerfile > Dockerfile (then edit; delete the file to go back).
     After an upgrade, compare: easy_sm dockerfile | diff - Dockerfile
     """
-    cfg = open_project(ctx).config
-    text = image.dockerfile(image.python_version(cfg.path.parent))
+    text = Image.dockerfile(open_project(ctx).python_version)
     typer.echo(DOCKERFILE_HEADER + text, nl=False)
 
 

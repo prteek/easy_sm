@@ -9,6 +9,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from typer.core import TyperGroup
 
 from easy_sm.config import CONFIG_FILE
+from easy_sm.docker import Docker
 from easy_sm.errors import EasySmError
 from easy_sm.output import Output, TableOutput
 
@@ -22,6 +23,7 @@ class Run:
 
     config_path: Path = Path(CONFIG_FILE)
     output: Output = field(default_factory=TableOutput)
+    docker: Docker = field(default_factory=Docker)
 
 
 class ErrorHandlingGroup(TyperGroup):

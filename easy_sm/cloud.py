@@ -6,7 +6,6 @@ and tested; the functions that call AWS stay thin.
 
 import base64
 import re
-import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -18,6 +17,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from easy_sm.config import Config
+from easy_sm.docker import Docker
 from easy_sm.errors import CloudError, InvalidValue, StillRunning, UsageError
 
 # SageMaker job names: letters, digits and hyphens, at most 63 characters.
@@ -176,7 +176,7 @@ def processing_job_request(
 # --- pushing the image ---
 
 
-def push(s: boto3.Session, account: str, tag: str) -> str:
+def push(s: boto3.Session, account: str, tag: str, docker: Docker) -> str:
     """Push a local image to ECR unless that tag is already there. Return its ECR URI."""
     ecr = s.client("ecr")
     repository = tag.split(":")[0]
@@ -191,10 +191,7 @@ def push(s: boto3.Session, account: str, tag: str) -> str:
 
     auth = ecr.get_authorization_token()["authorizationData"][0]
     password = base64.b64decode(auth["authorizationToken"]).decode().split(":", 1)[1]
-    registry = uri.split("/")[0]
-    _docker(["docker", "login", "--username", "AWS", "--password-stdin", registry], stdin=password)
-    _docker(["docker", "tag", tag, uri])
-    _docker(["docker", "push", uri])
+    docker.push(tag, uri, "AWS", password)
     return uri
 
 
@@ -207,12 +204,6 @@ def in_ecr(s: boto3.Session, tag: str) -> bool:
         return True
     except (ecr.exceptions.ImageNotFoundException, ecr.exceptions.RepositoryNotFoundException):
         return False
-
-
-def _docker(command: list[str], stdin: str | None = None) -> None:
-    result = subprocess.run(command, input=stdin, text=True, stdout=sys.stderr, check=False)
-    if result.returncode != 0:
-        raise CloudError(f"'{' '.join(command[:2])}' failed with exit code {result.returncode}")
 
 
 def split_s3(uri: str) -> tuple[str, str]:

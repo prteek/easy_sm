@@ -3,6 +3,7 @@
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from importlib.resources import files
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from easy_sm.config import Config
-from easy_sm.errors import ConfigError, InvalidValue
+from easy_sm.errors import ConfigError, ImageError, InvalidValue
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,32 @@ class Project:
     @property
     def _local_dir(self) -> Path:
         return (self.root / self.LOCAL_DIR).resolve()
+
+    # --- dependencies ---
+
+    @property
+    def python_version(self) -> str:
+        """'3.13' from .python-version, else the first version in requires-python ('>=3.13')."""
+        pinned, pyproject = self.root / ".python-version", self.root / "pyproject.toml"
+        if pinned.is_file():
+            return pinned.read_text().strip()
+        if not pyproject.is_file():
+            raise ImageError(f"{pyproject} not found")
+        match = re.search(r'requires-python\s*=\s*"[^"\d]*(\d+\.\d+)', pyproject.read_text())
+        if not match:
+            raise ImageError("Set requires-python in pyproject.toml (e.g. \">=3.13\") or add .python-version")
+        return match.group(1)
+
+    def lock(self) -> None:
+        """Write uv.lock if there is none yet."""
+        if (self.root / "uv.lock").is_file():
+            return
+        try:
+            subprocess.run(["uv", "lock"], cwd=self.root, stdout=sys.stderr, check=True)
+        except FileNotFoundError as e:
+            raise ImageError("'uv' is not installed or not on PATH") from e
+        except subprocess.CalledProcessError as e:
+            raise ImageError(f"'uv lock ...' failed with exit code {e.returncode}") from e
 
     # --- local runs ---
 

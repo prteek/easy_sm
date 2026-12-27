@@ -20,7 +20,7 @@ from easy_sm.cloud import (
     variant_model_name,
     variants_config_request,
 )
-from easy_sm.image import image_hash
+from easy_sm.image import Image
 
 runner = CliRunner()
 WHEN = datetime(2026, 11, 4, 15, 30, 0, tzinfo=UTC)
@@ -146,7 +146,7 @@ def test_variant_model_name():
 
 def test_image_hash_of_known_files():
     files = {"src/train.py": b"print(1)\n", "Dockerfile": b"FROM python:3.13-slim\n"}
-    assert image_hash(files) == "770f2db811d1"
+    assert Image("churn", files).hash == "770f2db811d1"
 
 
 # --- whole docker commands, through the CLI ---

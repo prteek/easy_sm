@@ -15,7 +15,11 @@ class ConfigError(EasySmError):
 
 
 class ImageError(EasySmError):
-    """The image can't be built or run."""
+    """The project can't be made into an image: a file is missing or has no usable value."""
+
+
+class DockerError(EasySmError):
+    """Docker isn't there, or a docker command failed."""
 
 
 class CloudError(EasySmError):

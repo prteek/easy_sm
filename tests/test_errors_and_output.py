@@ -10,6 +10,7 @@ from easy_sm.__main__ import app
 from easy_sm.errors import (
     CloudError,
     ConfigError,
+    DockerError,
     EasySmError,
     ImageError,
     InvalidValue,
@@ -27,7 +28,7 @@ runner = CliRunner()
 
 @pytest.mark.parametrize(
     ("error", "code"),
-    [(ConfigError, 1), (ImageError, 1), (CloudError, 1), (InvalidValue, 1), (UsageError, 2), (StillRunning, 130)],
+    [(ConfigError, 1), (ImageError, 1), (DockerError, 1), (CloudError, 1), (InvalidValue, 1), (UsageError, 2), (StillRunning, 130)],
 )
 def test_each_error_knows_its_exit_code(error, code):
     assert issubclass(error, EasySmError)
