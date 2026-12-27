@@ -8,12 +8,12 @@ from typing import Annotated, Any
 
 import typer
 
-from easy_sm import cloud, config, image, local
+from easy_sm import cloud, image, local
 from easy_sm.config import CONFIG_FILE, SETTINGS, Config
 from easy_sm.errors import EasySmError, ImageError, StillRunning, UsageError
 from easy_sm.handler import HANDLED, ErrorHandlingGroup, Run
-from easy_sm.init import create_project
 from easy_sm.output import Format, JsonOutput, Output
+from easy_sm.project import Project
 
 app = typer.Typer(
     help="Prototype SageMaker training, jobs and endpoints locally, then run the same commands in the cloud.",
@@ -58,16 +58,9 @@ def use_format(ctx: typer.Context, fmt: Format) -> Output:
     return ctx.obj.output
 
 
-def load_config(ctx: typer.Context) -> Config:
-    """Load the config file chosen by --config."""
-    return config.load(ctx.obj.config_path)
-
-
-def model_config(cfg: Config, model: str | None) -> Config:
-    """The config with [models.NAME] folded in, or unchanged without --model."""
-    if model is None:
-        return cfg
-    return cfg.for_model(model)
+def open_project(ctx: typer.Context) -> Project:
+    """The project whose config file --config chose."""
+    return Project.open(ctx.obj.config_path)
 
 
 def build_image(cfg: Config) -> str:
@@ -90,8 +83,7 @@ def init(
     ] = None,
 ) -> None:
     """Create a new project: easy_sm.toml, pyproject.toml, src/train.py, src/predict.py and sample data."""
-    created = create_project(path, name)
-    for file in created:
+    for file in Project.create(path, name):
         typer.echo(file)
 
 
@@ -99,7 +91,7 @@ def init(
 def env(ctx: typer.Context, fmt: FormatOption = Format.table) -> None:
     """Show every setting, its value and where the value came from."""
     output = use_format(ctx, fmt)
-    cfg = load_config(ctx)
+    cfg = open_project(ctx).config
     rows: list[tuple[str, Any, str]] = []
     try:
         rows.append(("image", image.image_tag(cfg.path.parent, cfg.get("app_name")), "computed"))
@@ -126,7 +118,7 @@ def env(ctx: typer.Context, fmt: FormatOption = Format.table) -> None:
 @app.command()
 def build(ctx: typer.Context) -> None:
     """Build the project's Docker image (skipped if this exact image already exists) and print its tag."""
-    typer.echo(build_image(load_config(ctx)))
+    typer.echo(build_image(open_project(ctx).config))
 
 
 def image_plan(cfg: Config, s: Any = None, account: str | None = None) -> dict[str, Any]:
@@ -147,7 +139,7 @@ def image_plan(cfg: Config, s: Any = None, account: str | None = None) -> dict[s
 @app.command()
 def push(ctx: typer.Context, dry_run: DryRunFlag = False) -> None:
     """Build the image if needed, push it to ECR (skipped if already there) and print its URI."""
-    cfg = load_config(ctx)
+    cfg = open_project(ctx).config
     if dry_run:
         s = cloud.session(cfg)
         JsonOutput().show({"command": "push", "dry_run": True, "image": image_plan(cfg, s, cloud.account_id(s))})
@@ -236,38 +228,38 @@ def train(
     With --model NAME, \\[models.NAME] overrides \\[train] and the container gets EASY_SM_MODEL=NAME.
     On SageMaker, prints the job name and streams the logs. With --local, prints the model folder.
     """
-    cfg = model_config(load_config(ctx), model)
-    project = cfg.path.parent
+    project = open_project(ctx).for_model(model)
+    cfg = project.config
     if is_local:
         reject_cloud_options(
             output=output, instance=instance, count=count, timeout=timeout, no_wait=no_wait, quiet=quiet
         )
-        data_dir = Path(input_path or "data")
-        data_dir = data_dir if data_dir.is_absolute() else project / data_dir
+        data_dir = project.folder(input_path or "data")
         if not data_dir.is_dir():
             raise EasySmError(f"{data_dir} not found")
         if dry_run:
             plan = image_plan(cfg)
-            model_dir, output_dir = local.local_paths(project, model)
             names = list(cloud.container_credentials(cfg.get("aws.region")))
             JsonOutput().show({"command": "train --local", "dry_run": True, "image": plan,
-                               "docker": local.train_command(plan["tag"], data_dir, model_dir, output_dir, names,
+                               "docker": local.train_command(plan["tag"], data_dir, project.model_dir(model), project.output_dir, names,
                                                              cfg.get("train.env"))})  # fmt: skip
             return
         tag = build_image(cfg)
-        model_dir, output_dir = local.local_dirs(project, model)
-        local.empty(model_dir)
+        project.make_local_dirs(model)
+        project.empty_model_dir(model)
         secrets = cloud.container_credentials(cfg.get("aws.region"))
-        command = local.train_command(tag, data_dir, model_dir, output_dir, list(secrets), cfg.get("train.env"))
+        command = local.train_command(
+            tag, data_dir, project.model_dir(model), project.output_dir, list(secrets), cfg.get("train.env")
+        )
         docker_or_exit(command, secrets)
-        typer.echo(model_dir)
+        typer.echo(project.model_dir(model))
         return
 
     input_s3 = cfg.get("train.input", input_path) or s3_default(cfg, "data", create=not dry_run)
     output_s3 = cfg.get("train.output", output) or s3_default(cfg, "models", create=not dry_run)
     cloud.check_s3_has_data(cloud.session(cfg), input_s3, f"Upload it first: easy_sm data upload data {input_s3}")
     seconds = cloud.parse_timeout(cfg.get("train.timeout", timeout))
-    tags = cloud.training_tags(model, image.git_commit(project, cfg.path.name))
+    tags = cloud.training_tags(model, project.git_commit())
 
     def request(name: str, uri: str, role: str) -> dict[str, Any]:
         return cloud.training_job_request(
@@ -298,25 +290,24 @@ def run(
 
     easy_sm options go before the command; everything after it is passed to the command.
     """
-    cfg = load_config(ctx)
-    project = cfg.path.parent
-    local.check_script(project / "src", command)
+    project = open_project(ctx)
+    cfg = project.config
+    project.check_script(command)
     env_vars = {**(cfg.get("run.env") or {}), **local.parse_env(env_pairs or [])}
 
     if is_local:
         reject_cloud_options(instance=instance, timeout=timeout, no_wait=no_wait, quiet=quiet)
         if dry_run:
             plan = image_plan(cfg)
-            _, output_dir = local.local_paths(project)
             names = list(cloud.container_credentials(cfg.get("aws.region")))
             JsonOutput().show({"command": "run --local", "dry_run": True, "image": plan,
-                               "docker": local.run_command(plan["tag"], project / "data", output_dir, env_vars,
+                               "docker": local.run_command(plan["tag"], project.data_dir, project.output_dir, env_vars,
                                                            command, names)})  # fmt: skip
             return
         tag = build_image(cfg)
-        _, output_dir = local.local_dirs(project)
+        project.make_local_dirs()
         secrets = cloud.container_credentials(cfg.get("aws.region"))
-        docker_or_exit(local.run_command(tag, project / "data", output_dir, env_vars, command, list(secrets)), secrets)
+        docker_or_exit(local.run_command(tag, project.data_dir, project.output_dir, env_vars, command, list(secrets)), secrets)
         return
 
     seconds = cloud.parse_timeout(cfg.get("run.timeout", timeout))
@@ -337,9 +328,11 @@ def serve(
     """Serve the model trained with 'train --local' on 127.0.0.1. Ctrl-C stops it."""
     if not is_local:
         raise UsageError("serve only runs locally: use 'easy_sm endpoints serve --local'")
-    cfg = load_config(ctx)
-    model_config(cfg, model)  # only checks the name: serving uses [endpoint], not [train]
-    model_dir, _ = local.local_dirs(cfg.path.parent, model)
+    project = open_project(ctx)
+    cfg = project.config
+    project.for_model(model)  # only checks the name: serving uses [endpoint], not [train]
+    project.make_local_dirs(model)
+    model_dir = project.model_dir(model)
     if not any(model_dir.iterdir()):
         train_cmd = "easy_sm train --local" + (f" --model {model}" if model else "")
         raise EasySmError(f"{model_dir} is empty. Run '{train_cmd}' first.")
@@ -398,14 +391,17 @@ def variants_deploy(
     now = cloud.now()
     models, variants, source = [], [], {}
     for name, v in cfg.variants.items():
-        job = v.get("job") or cloud.latest_model_job(s, cfg.get("app_name"), v["model"])
+        job = v.job
+        if job is None:
+            assert v.model is not None  # VariantSpec allows exactly one of the two
+            job = cloud.latest_model_job(s, cfg.get("app_name"), v.model)
         model_s3, image_uri = cloud.job_source(s, job)
         typer.echo(f"Variant {name}: {job}", err=True)
         model_name = cloud.variant_model_name(endpoint, name, cloud.image_hash_of(image_uri), now)
         models.append(cloud.model_request(model_name, image_uri, model_s3, role, cfg.get("endpoint.env")))
-        variants.append({"name": name, "model": model_name, "weight": v["weight"], "count": v["count"],
-                         "instance": v.get("instance") or cfg.get("endpoint.instance", instance)})  # fmt: skip
-        source[name] = {"job": job, "weight": v["weight"]}
+        variants.append({"name": name, "model": model_name, "weight": v.weight, "count": v.count,
+                         "instance": v.instance or cfg.get("endpoint.instance", instance)})  # fmt: skip
+        source[name] = {"job": job, "weight": v.weight}
     config_name = cloud.resource_name(endpoint, cloud.image_hash_of(models[0]["PrimaryContainer"]["Image"]), now)
     return models, cloud.variants_config_request(config_name, variants), source
 
@@ -437,8 +433,9 @@ def deploy(
         raise UsageError("Choose exactly one of --latest, --model NAME, --job JOB, --tarball S3 or --variants")
     if model is not None and model.startswith("s3://"):
         raise EasySmError(f"--model takes a model name from easy_sm.toml since 3.0; for an S3 file use: --tarball {model}")
-    cfg = load_config(ctx)
-    model_config(cfg, model)
+    project = open_project(ctx)
+    cfg = project.config
+    project.for_model(model)  # only checks the name
     if variants and not cfg.variants:
         raise EasySmError(f"No variants in {cfg.path.name}. Add one table per variant, e.g.\n"
                           '[endpoint.variants.control]\nmodel = "baseline"\nweight = 80')  # fmt: skip
@@ -482,7 +479,7 @@ def traffic(
     if not weight_pairs:
         raise UsageError("Give at least one --weight NAME=NUMBER, e.g. --weight control=50 --weight treatment=50")
     weights = cloud.parse_weights(weight_pairs)
-    cfg = load_config(ctx)
+    cfg = open_project(ctx).config
     endpoint = endpoint_name(cfg, name)
     s = cloud.session(cfg)
     cloud.set_traffic(s, endpoint, weights)
@@ -502,7 +499,7 @@ def rollback(
     Weights changed with 'endpoints traffic' are not kept: the earlier config's own weights apply.
     Prints the endpoint name once it is in service on that config.
     """
-    cfg = load_config(ctx)
+    cfg = open_project(ctx).config
     endpoint = endpoint_name(cfg, name)
     s = cloud.session(cfg)
     target = cloud.rollback(s, endpoint)
@@ -540,7 +537,7 @@ def invoke(
             raise EasySmError(f"HTTP {status}: {response.decode()}")
         typer.echo(response.decode())
         return
-    cfg = load_config(ctx)
+    cfg = open_project(ctx).config
     typer.echo(
         cloud.invoke_endpoint(cloud.session(cfg), endpoint_name(cfg, name), body, content_type, variant).decode()
     )
@@ -550,7 +547,7 @@ def invoke(
 def list_endpoints(ctx: typer.Context, fmt: FormatOption = Format.table) -> None:
     """List endpoints in this account and region, newest first: name, status, created."""
     output = use_format(ctx, fmt)
-    cfg = load_config(ctx)
+    cfg = open_project(ctx).config
     rows = cloud.list_endpoints(cloud.session(cfg))
     output.show(
         [{"name": r["EndpointName"], "status": r["EndpointStatus"], "created": r["CreationTime"]} for r in rows],
@@ -566,7 +563,7 @@ def describe(
 ) -> None:
     """Show an endpoint's status, size, model data and image."""
     output = use_format(ctx, fmt)
-    cfg = load_config(ctx)
+    cfg = open_project(ctx).config
     details = cloud.endpoint_details(cloud.session(cfg), endpoint_name(cfg, name))
     lines = cloud.describe_lines(details)
     width = max(len(label) for label, _ in lines)  # per-variant labels such as 'treatment model data' are long
@@ -582,7 +579,7 @@ def delete(
     ] = False,
 ) -> None:
     """Delete an endpoint. Models and older configs are kept; nothing else is removed."""
-    cfg = load_config(ctx)
+    cfg = open_project(ctx).config
     cloud.check_endpoint_name(name)
     deleted = cloud.delete_endpoint(cloud.session(cfg), name, delete_config)
     for item in deleted:
@@ -601,7 +598,7 @@ def list_jobs(
 ) -> None:
     """This app's training and processing jobs, newest first: name, kind, status, created, duration."""
     output = use_format(ctx, fmt)
-    cfg = load_config(ctx)
+    cfg = open_project(ctx).config
     rows = cloud.list_jobs(cloud.session(cfg), cfg.get("app_name"), limit)
     table = [f"{r['name']:<42} {r['kind']:<6} {r['status']:<11} {r['created']:%Y-%m-%d %H:%M}  {r['duration']}"
              for r in rows]  # fmt: skip
@@ -612,7 +609,7 @@ def list_jobs(
 def inspect(ctx: typer.Context, name: JobArgument, fmt: FormatOption = Format.table) -> None:
     """Show a job's status, instance, image, data locations, duration and failure reason."""
     output = use_format(ctx, fmt)
-    s = cloud.session(load_config(ctx))
+    s = cloud.session(open_project(ctx).config)
     kind, job = cloud.find_job(s, name)
     tags = cloud.job_tags(s, job["TrainingJobArn"]) if kind == "training" else {}
     lines = cloud.inspect_lines(kind, job, cloud.now(), tags)
@@ -626,7 +623,7 @@ def logs(
     follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep printing new lines until the job ends")] = False,
 ) -> None:
     """Print a job's log lines (stdout), as \\[host] message."""
-    s = cloud.session(load_config(ctx))
+    s = cloud.session(open_project(ctx).config)
     try:
         kind, _ = cloud.find_job(s, name)
         if follow:
@@ -641,7 +638,7 @@ def logs(
 @jobs.command()
 def cancel(ctx: typer.Context, name: JobArgument) -> None:
     """Stop a running job. Prints the job name."""
-    s = cloud.session(load_config(ctx))
+    s = cloud.session(open_project(ctx).config)
     kind, job = cloud.find_job(s, name)
     status = job["TrainingJobStatus" if kind == "training" else "ProcessingJobStatus"]
     if status != "InProgress":
@@ -653,7 +650,7 @@ def cancel(ctx: typer.Context, name: JobArgument) -> None:
 @jobs.command()
 def artifacts(ctx: typer.Context, name: JobArgument) -> None:
     """Print the S3 path of a training job's model.tar.gz."""
-    kind, job = cloud.find_job(cloud.session(load_config(ctx)), name)
+    kind, job = cloud.find_job(cloud.session(open_project(ctx).config), name)
     # SageMaker records a model path even for failed jobs, so the status decides, as for deploy.
     if kind != "training" or job["TrainingJobStatus"] != "Completed":
         raise EasySmError(f"{name} has no usable model: only completed training jobs do")
@@ -669,8 +666,9 @@ def upload_data(
     ] = None,
 ) -> None:
     """Upload a folder to S3 (hidden files skipped). Prints the S3 folder."""
-    cfg = load_config(ctx)
-    folder = local_dir if local_dir.is_absolute() else cfg.path.parent / local_dir
+    project = open_project(ctx)
+    cfg = project.config
+    folder = project.folder(local_dir)
     if not folder.is_dir():
         raise EasySmError(f"{folder} not found")
     target = s3_path or cfg.get("train.input") or s3_default(cfg, "data")
@@ -696,7 +694,7 @@ def dockerfile_command(ctx: typer.Context) -> None:
     Customise it with: easy_sm dockerfile > Dockerfile (then edit; delete the file to go back).
     After an upgrade, compare: easy_sm dockerfile | diff - Dockerfile
     """
-    cfg = load_config(ctx)
+    cfg = open_project(ctx).config
     text = image.dockerfile(image.python_version(cfg.path.parent))
     typer.echo(DOCKERFILE_HEADER + text, nl=False)
 

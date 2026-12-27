@@ -4,7 +4,6 @@ The *_command functions only build the `docker run` argument list; docker() runs
 """
 
 import os
-import shutil
 import subprocess
 import sys
 import urllib.error
@@ -14,30 +13,6 @@ from pathlib import Path
 
 from easy_sm.errors import ImageError, InvalidValue
 from easy_sm.image import PLATFORM
-
-LOCAL_DIR = ".easy_sm"  # model and outputs of local runs, inside the project
-
-
-def local_paths(project_dir: Path, model: str | None = None) -> tuple[Path, Path]:
-    """(model dir, output dir) inside .easy_sm/, without creating anything. With a model name the
-    model dir is .easy_sm/models/NAME, so training one model doesn't erase another."""
-    base = (project_dir / LOCAL_DIR).resolve()
-    return (base / "models" / model if model else base / "model"), base / "output"
-
-
-def local_dirs(project_dir: Path, model: str | None = None) -> tuple[Path, Path]:
-    """Create .easy_sm/ (ignored by git) and return (model dir, output dir)."""
-    model_dir, output_dir = local_paths(project_dir, model)
-    model_dir.mkdir(parents=True, exist_ok=True)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    (project_dir / LOCAL_DIR / ".gitignore").write_text("*\n")  # like .pytest_cache: the folder ignores itself
-    return model_dir, output_dir
-
-
-def empty(folder: Path) -> None:
-    """SageMaker starts every training job with an empty model folder; do the same."""
-    shutil.rmtree(folder)
-    folder.mkdir()
 
 
 def docker_run(passed: Sequence[str] = ()) -> list[str]:
@@ -104,12 +79,6 @@ def parse_env(pairs: list[str]) -> dict[str, str]:
             raise InvalidValue(f"--env '{pair}' must look like KEY=VALUE")
         env[key] = value
     return env
-
-
-def check_script(src_dir: Path, command: list[str]) -> None:
-    """Catch a mistyped script name before starting a container (or, later, a cloud machine)."""
-    if command and command[0].endswith(".py") and not (src_dir / command[0]).is_file():
-        raise InvalidValue(f"{src_dir / command[0]} not found")
 
 
 def request_body(data: str) -> bytes:

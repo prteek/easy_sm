@@ -6,15 +6,16 @@ import pytest
 from typer.testing import CliRunner
 
 from easy_sm.__main__ import app
+from easy_sm.config import Config
+from easy_sm.errors import InvalidValue
 from easy_sm.local import (
-    check_script,
-    local_dirs,
     parse_env,
     request_body,
     run_command,
     serve_command,
     train_command,
 )
+from easy_sm.project import Project
 
 DATA, MODEL, OUTPUT = Path("/p/data"), Path("/p/.easy_sm/model"), Path("/p/.easy_sm/output")
 
@@ -69,9 +70,11 @@ def test_parse_env_rejects_pairs_without_a_key_or_equals(bad):
 
 
 def test_missing_script_is_caught_before_starting_a_container(tmp_path):
-    with pytest.raises(ValueError, match="clen.py"):
-        check_script(tmp_path, ["clen.py"])
-    check_script(tmp_path, ["make", "features"])  # not a .py file: nothing to check
+    (tmp_path / "src").mkdir()
+    project = Project(tmp_path, Config(tmp_path / "easy_sm.toml", {}))
+    with pytest.raises(InvalidValue, match="clen.py"):
+        project.check_script(["clen.py"])
+    project.check_script(["make", "features"])  # not a .py file: nothing to check
 
 
 # --- serve and invoke ---
@@ -98,8 +101,9 @@ def test_request_body_from_text_or_file(tmp_path):
 
 
 def test_local_folder_ignores_itself_in_git(tmp_path):
-    model_dir, output_dir = local_dirs(tmp_path)
-    assert model_dir.is_dir() and output_dir.is_dir()
+    project = Project(tmp_path, Config(tmp_path / "easy_sm.toml", {}))
+    project.make_local_dirs()
+    assert project.model_dir().is_dir() and project.output_dir.is_dir()
     assert (tmp_path / ".easy_sm" / ".gitignore").read_text() == "*\n"
 
 

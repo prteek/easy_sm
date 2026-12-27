@@ -15,10 +15,9 @@ from easy_sm.cloud import (
     training_job_request,
     training_tags,
 )
-from easy_sm.config import MODEL_ENV, Config, load
+from easy_sm.config import MODEL_ENV, Config, ModelSpec
 from easy_sm.errors import ConfigError
-from easy_sm.image import git_commit
-from easy_sm.local import local_paths
+from easy_sm.project import Project
 
 runner = CliRunner()
 NO_ENV: dict[str, str] = {}
@@ -45,41 +44,41 @@ def project(tmp_path, monkeypatch):
 
 
 def test_models_table_is_read_into_one_entry_per_model(tmp_path):
-    cfg = load(write(tmp_path, 'app_name = "churn"\n[models.baseline]\n[models.lightgbm]\ncount = 2\n'))
-    assert cfg.models == {"baseline": {}, "lightgbm": {"count": 2}}
+    cfg = Config.load(write(tmp_path, 'app_name = "churn"\n[models.baseline]\n[models.lightgbm]\ncount = 2\n'))
+    assert cfg.models == {"baseline": ModelSpec("baseline"), "lightgbm": ModelSpec("lightgbm", count=2)}
     assert "models" not in cfg.values  # models are not ordinary settings
 
 
 def test_unknown_setting_inside_a_model_is_rejected(tmp_path):
     with pytest.raises(ConfigError, match="unknown setting 'models.lightgbm.timeout'"):
-        load(write(tmp_path, 'app_name = "churn"\n[models.lightgbm]\ntimeout = "2h"\n'))
+        Config.load(write(tmp_path, 'app_name = "churn"\n[models.lightgbm]\ntimeout = "2h"\n'))
 
 
 def test_wrong_type_inside_a_model_is_rejected(tmp_path):
     with pytest.raises(ConfigError, match="'models.lightgbm.count' should be int, got str"):
-        load(write(tmp_path, 'app_name = "churn"\n[models.lightgbm]\ncount = "2"\n'))
+        Config.load(write(tmp_path, 'app_name = "churn"\n[models.lightgbm]\ncount = "2"\n'))
 
 
 @pytest.mark.parametrize("name", ["baseline", "neural_net", "lightgbm-v2", "m2"])
 def test_valid_model_names(tmp_path, name):
-    load(write(tmp_path, f'app_name = "churn"\n[models.{name}]\n'))
+    Config.load(write(tmp_path, f'app_name = "churn"\n[models.{name}]\n'))
 
 
 @pytest.mark.parametrize("name", ["LightGBM", "_net", "net_", "a__b", '"a b"', "a" * 33])
 def test_model_names_must_be_lowercase_letters_digits_hyphens_or_underscores(tmp_path, name):
     with pytest.raises(ConfigError, match="model name"):
-        load(write(tmp_path, f'app_name = "churn"\n[models.{name}]\n'))
+        Config.load(write(tmp_path, f'app_name = "churn"\n[models.{name}]\n'))
 
 
 def test_model_env_values_must_be_strings(tmp_path):
     with pytest.raises(ConfigError, match="models.lightgbm.env values must be strings"):
-        load(write(tmp_path, 'app_name = "churn"\n[models.lightgbm]\nenv = { NUM_LEAVES = 31 }\n'))
+        Config.load(write(tmp_path, 'app_name = "churn"\n[models.lightgbm]\nenv = { NUM_LEAVES = 31 }\n'))
 
 
 @pytest.mark.parametrize("section", ["[train]", "[models.lightgbm]"])
 def test_setting_easy_sm_model_yourself_is_rejected(tmp_path, section):
     with pytest.raises(ConfigError, match=MODEL_ENV):
-        load(write(tmp_path, f'app_name = "churn"\n{section}\nenv = {{ {MODEL_ENV} = "x" }}\n'))
+        Config.load(write(tmp_path, f'app_name = "churn"\n{section}\nenv = {{ {MODEL_ENV} = "x" }}\n'))
 
 
 # --- Config.for_model: the model's values folded into [train] ---
@@ -89,7 +88,7 @@ def test_model_env_is_merged_over_train_env():
     cfg = Config(
         Path("easy_sm.toml"),
         {"app_name": "churn", "train.env": {"OMP_NUM_THREADS": "4", "LOG_LEVEL": "info"}},
-        {"lightgbm": {"env": {"LOG_LEVEL": "debug"}}},
+        {"lightgbm": ModelSpec("lightgbm", env={"LOG_LEVEL": "debug"})},
     )
     assert cfg.for_model("lightgbm").get("train.env") == {
         "OMP_NUM_THREADS": "4", "LOG_LEVEL": "debug", MODEL_ENV: "lightgbm",
@@ -97,7 +96,7 @@ def test_model_env_is_merged_over_train_env():
 
 
 def test_model_sets_easy_sm_model_in_the_training_env_even_with_no_env_of_its_own():
-    cfg = Config(Path("easy_sm.toml"), {"app_name": "churn"}, {"baseline": {}})
+    cfg = Config(Path("easy_sm.toml"), {"app_name": "churn"}, {"baseline": ModelSpec("baseline")})
     assert cfg.for_model("baseline").get("train.env") == {MODEL_ENV: "baseline"}
 
 
@@ -105,7 +104,7 @@ def test_model_instance_and_count_replace_the_train_values():
     cfg = Config(
         Path("easy_sm.toml"),
         {"app_name": "churn", "train.instance": "ml.m5.large", "train.count": 1},
-        {"lightgbm": {"instance": "ml.m5.2xlarge", "count": 2}},
+        {"lightgbm": ModelSpec("lightgbm", instance="ml.m5.2xlarge", count=2)},
     )
     model = cfg.for_model("lightgbm")
     assert model.resolve("train.instance", env=NO_ENV)[0] == "ml.m5.2xlarge"
@@ -113,19 +112,19 @@ def test_model_instance_and_count_replace_the_train_values():
 
 
 def test_model_without_instance_keeps_the_train_instance():
-    cfg = Config(Path("easy_sm.toml"), {"app_name": "churn", "train.instance": "ml.c5.xlarge"}, {"baseline": {}})
+    cfg = Config(Path("easy_sm.toml"), {"app_name": "churn", "train.instance": "ml.c5.xlarge"}, {"baseline": ModelSpec("baseline")})
     assert cfg.for_model("baseline").resolve("train.instance", env=NO_ENV)[0] == "ml.c5.xlarge"
 
 
 def test_flag_still_beats_the_model_table():
-    cfg = Config(Path("easy_sm.toml"), {"app_name": "churn"}, {"lightgbm": {"instance": "ml.m5.2xlarge"}})
+    cfg = Config(Path("easy_sm.toml"), {"app_name": "churn"}, {"lightgbm": ModelSpec("lightgbm", instance="ml.m5.2xlarge")})
     assert cfg.for_model("lightgbm").resolve("train.instance", flag="ml.p3.2xlarge", env=NO_ENV) == (
         "ml.p3.2xlarge", "flag",
     )  # fmt: skip
 
 
 def test_unknown_model_name_lists_the_models_that_exist():
-    cfg = Config(Path("easy_sm.toml"), {"app_name": "churn"}, {"baseline": {}, "lightgbm": {}})
+    cfg = Config(Path("easy_sm.toml"), {"app_name": "churn"}, {"baseline": ModelSpec("baseline"), "lightgbm": ModelSpec("lightgbm")})
     with pytest.raises(ConfigError, match="No model 'xgboost'.*baseline, lightgbm"):
         cfg.for_model("xgboost")
 
@@ -173,40 +172,44 @@ def repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def commit(folder: Path, config_file: str = "easy_sm.toml") -> str | None:
+    return Project(folder, Config(folder / config_file, {})).git_commit()
+
+
 def test_git_commit_is_the_head_sha_of_the_project(repo):
-    assert git_commit(repo) == git(repo, "rev-parse", "HEAD")
+    assert commit(repo) == git(repo, "rev-parse", "HEAD")
 
 
 def test_git_commit_ends_with_dirty_when_files_are_uncommitted(repo):
     (repo / "src" / "train.py").write_text("x = 2\n")
-    assert git_commit(repo) == git(repo, "rev-parse", "HEAD") + "-dirty"
+    assert commit(repo) == git(repo, "rev-parse", "HEAD") + "-dirty"
 
 
 def test_untracked_files_in_src_also_make_it_dirty(repo):
     (repo / "src" / "new_model.py").write_text("y = 1\n")
-    assert git_commit(repo).endswith("-dirty")
+    assert commit(repo).endswith("-dirty")
 
 
 def test_a_changed_config_file_makes_it_dirty(repo):
     (repo / "easy_sm.toml").write_text('app_name = "churn"\n[train]\ncount = 2\n')
-    assert git_commit(repo).endswith("-dirty")
+    assert commit(repo).endswith("-dirty")
 
 
 def test_the_config_file_chosen_with_config_counts_too(repo):
     (repo / "prod.toml").write_text('app_name = "churn"\n')
-    assert not git_commit(repo).endswith("-dirty")
-    assert git_commit(repo, "prod.toml").endswith("-dirty")
+    assert not commit(repo).endswith("-dirty")
+    assert commit(repo, "prod.toml").endswith("-dirty")
 
 
 def test_files_training_does_not_use_leave_it_clean(repo):
     (repo / "train.log").write_text("log\n")
     (repo / "notes").mkdir()
     (repo / "notes" / "ideas.md").write_text("try lightgbm\n")
-    assert git_commit(repo) == git(repo, "rev-parse", "HEAD")
+    assert commit(repo) == git(repo, "rev-parse", "HEAD")
 
 
 def test_git_commit_is_none_outside_a_git_repo(tmp_path):
-    assert git_commit(tmp_path) is None
+    assert commit(tmp_path) is None
 
 
 # --- jobs inspect shows the tags ---
@@ -238,13 +241,14 @@ def test_inspect_shows_dash_when_a_job_has_no_easy_sm_tags():
 
 
 def test_local_model_folder_is_per_model_with_model_option(tmp_path):
-    model_dir, output_dir = local_paths(tmp_path, "lightgbm")
-    assert model_dir == (tmp_path / ".easy_sm" / "models" / "lightgbm").resolve()
-    assert output_dir == (tmp_path / ".easy_sm" / "output").resolve()
+    project = Project(tmp_path, Config(tmp_path / "easy_sm.toml", {}))
+    assert project.model_dir("lightgbm") == (tmp_path / ".easy_sm" / "models" / "lightgbm").resolve()
+    assert project.output_dir == (tmp_path / ".easy_sm" / "output").resolve()
 
 
 def test_local_model_folder_is_unchanged_without_model_option(tmp_path):
-    assert local_paths(tmp_path)[0] == (tmp_path / ".easy_sm" / "model").resolve()
+    project = Project(tmp_path, Config(tmp_path / "easy_sm.toml", {}))
+    assert project.model_dir() == (tmp_path / ".easy_sm" / "model").resolve()
 
 
 def test_train_local_with_model_mounts_its_folder_and_tells_the_container(project):

@@ -1,6 +1,7 @@
 """Several models behind one endpoint: [endpoint.variants.NAME], deploy --variants, traffic, rollback,
 invoke --variant and describe."""
 
+from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from easy_sm.cloud import (
     variants_config_request,
     with_previous_config,
 )
-from easy_sm.config import load
+from easy_sm.config import Config, VariantSpec
 from easy_sm.errors import CloudError, ConfigError
 
 runner = CliRunner()
@@ -42,14 +43,14 @@ def variant(name, model, weight, instance="ml.m5.large", count=1):
 
 
 def test_variants_are_read_from_endpoint_variants_tables(tmp_path):
-    cfg = load(write(tmp_path, MODELS + '[endpoint]\ninstance = "ml.m5.large"\n'
+    cfg = Config.load(write(tmp_path, MODELS + '[endpoint]\ninstance = "ml.m5.large"\n'
                      '[endpoint.variants.control]\nmodel = "baseline"\nweight = 80\n'
                      '[endpoint.variants.treatment]\njob = "churn-20261210-120000-a1b2c3d4e5f6"\n'
                      'weight = 20\ninstance = "ml.c5.large"\ncount = 2\n'))  # fmt: skip
     assert cfg.variants == {
-        "control": {"model": "baseline", "weight": 80, "count": 1},
-        "treatment": {"job": "churn-20261210-120000-a1b2c3d4e5f6", "weight": 20, "instance": "ml.c5.large",
-                      "count": 2},
+        "control": VariantSpec("control", model="baseline", weight=80),
+        "treatment": VariantSpec("treatment", job="churn-20261210-120000-a1b2c3d4e5f6", weight=20,
+                                 instance="ml.c5.large", count=2),
     }  # fmt: skip
     assert cfg.get("endpoint.instance") == "ml.m5.large"  # the rest of [endpoint] is read as before
 
@@ -57,39 +58,48 @@ def test_variants_are_read_from_endpoint_variants_tables(tmp_path):
 @pytest.mark.parametrize("source", ["", 'model = "baseline"\njob = "j"\n'])
 def test_variant_needs_exactly_one_of_model_or_job(tmp_path, source):
     with pytest.raises(ConfigError, match="exactly one of model or job"):
-        load(write(tmp_path, MODELS + f"[endpoint.variants.control]\n{source}"))
+        Config.load(write(tmp_path, MODELS + f"[endpoint.variants.control]\n{source}"))
 
 
 def test_variant_model_must_be_a_models_table(tmp_path):
     with pytest.raises(ConfigError, match=r"No model 'xgboost'.*baseline, lightgbm"):
-        load(write(tmp_path, MODELS + '[endpoint.variants.control]\nmodel = "xgboost"\n'))
+        Config.load(write(tmp_path, MODELS + '[endpoint.variants.control]\nmodel = "xgboost"\n'))
 
 
 @pytest.mark.parametrize("name", ["control", "Treatment-2", "a" * 63])
 def test_valid_variant_names(tmp_path, name):
-    load(write(tmp_path, MODELS + f'[endpoint.variants.{name}]\nmodel = "baseline"\n'))
+    Config.load(write(tmp_path, MODELS + f'[endpoint.variants.{name}]\nmodel = "baseline"\n'))
 
 
 @pytest.mark.parametrize("name", ["neural_net", "-control", "control-", "a" * 64])
 def test_variant_names_follow_sagemakers_rule(tmp_path, name):
     with pytest.raises(ConfigError, match="variant name"):
-        load(write(tmp_path, MODELS + f'[endpoint.variants.{name}]\nmodel = "baseline"\n'))
+        Config.load(write(tmp_path, MODELS + f'[endpoint.variants.{name}]\nmodel = "baseline"\n'))
 
 
 def test_unknown_setting_in_a_variant_is_rejected(tmp_path):
     with pytest.raises(ConfigError, match="unknown setting 'endpoint.variants.control.serverless'"):
-        load(write(tmp_path, MODELS + '[endpoint.variants.control]\nmodel = "baseline"\nserverless = true\n'))
+        Config.load(write(tmp_path, MODELS + '[endpoint.variants.control]\nmodel = "baseline"\nserverless = true\n'))
 
 
 @pytest.mark.parametrize("weight", ["-1", "true", '"50"'])
 def test_variant_weight_must_be_a_number_not_below_zero(tmp_path, weight):
     with pytest.raises(ConfigError, match="endpoint.variants.control.weight"):
-        load(write(tmp_path, MODELS + f'[endpoint.variants.control]\nmodel = "baseline"\nweight = {weight}\n'))
+        Config.load(write(tmp_path, MODELS + f'[endpoint.variants.control]\nmodel = "baseline"\nweight = {weight}\n'))
 
 
-def test_variant_weight_and_count_default_to_1(tmp_path):
-    cfg = load(write(tmp_path, MODELS + '[endpoint.variants.control]\nmodel = "baseline"\n'))
-    assert cfg.variants["control"] == {"model": "baseline", "weight": 1, "count": 1}
+def test_variant_weight_and_count_default_to_1_and_instance_is_left_to_the_endpoint(tmp_path):
+    cfg = Config.load(write(tmp_path, MODELS + '[endpoint.variants.control]\nmodel = "baseline"\n'))
+    control = cfg.variants["control"]
+    assert (control.model, control.job, control.weight, control.count, control.instance) == ("baseline", None, 1, 1, None)
+
+
+def test_a_loaded_variant_or_model_cannot_be_changed(tmp_path):
+    cfg = Config.load(write(tmp_path, MODELS + '[endpoint.variants.control]\nmodel = "baseline"\n'))
+    with pytest.raises(FrozenInstanceError):
+        cfg.variants["control"].weight = 50
+    with pytest.raises(FrozenInstanceError):
+        cfg.models["baseline"].count = 2
 
 
 # --- the endpoint config request ---

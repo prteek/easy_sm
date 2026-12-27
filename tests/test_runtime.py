@@ -10,7 +10,7 @@ from wsgiref.util import setup_testing_defaults
 
 import pytest
 
-from easy_sm.init import create_project
+from easy_sm.project import Project
 from easy_sm.runtime import load_from
 from easy_sm.runtime.run import build_command
 from easy_sm.runtime.serve import make_app, worker_count
@@ -67,7 +67,7 @@ class ContractError(ValueError):
 
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
-    create_project(tmp_path, name="churn")
+    Project.create(tmp_path, name="churn")
     return tmp_path
 
 

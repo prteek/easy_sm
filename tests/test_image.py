@@ -13,12 +13,12 @@ from easy_sm.image import (
     python_version,
     write_context,
 )
-from easy_sm.init import create_project
+from easy_sm.project import Project
 
 
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
-    create_project(tmp_path, name="churn")
+    Project.create(tmp_path, name="churn")
     (tmp_path / "uv.lock").write_text("version = 1\n")  # stands in for `uv lock` output
     return tmp_path
 
