@@ -12,6 +12,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from easy_sm.errors import ConfigError
+
 CONFIG_FILE = "easy_sm.toml"
 
 
@@ -72,10 +74,6 @@ VARIANT_SETTINGS: dict[str, type | tuple[type, ...]] = {
     "model": str, "job": str, "weight": (int, float), "instance": str, "count": int,
 }
 VARIANT_NAME_PATTERN = re.compile(r"[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}")  # SageMaker's VariantName rule
-
-
-class ConfigError(Exception):
-    """easy_sm.toml is missing or invalid."""
 
 
 @dataclass(frozen=True)

@@ -18,6 +18,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from easy_sm.config import Config
+from easy_sm.errors import CloudError, InvalidValue, StillRunning, UsageError
 
 # SageMaker job names: letters, digits and hyphens, at most 63 characters.
 JOB_NAME_MAX = 63
@@ -25,10 +26,6 @@ JOB_NAME_MAX = 63
 ENV_VALUE_MAX = 256
 LOG_GROUPS = {"training": "/aws/sagemaker/TrainingJobs", "processing": "/aws/sagemaker/ProcessingJobs"}
 TERMINAL = {"Completed", "Failed", "Stopped"}
-
-
-class CloudError(Exception):
-    """Something easy_sm can explain went wrong talking to AWS."""
 
 
 # --- session and identity ---
@@ -78,7 +75,7 @@ def parse_timeout(text: str) -> int:
     """'90m' → 5400 seconds. Units: s, m, h, d; a plain number is seconds."""
     match = re.fullmatch(r"(\d+)([smhd]?)", text.strip())
     if not match or int(match.group(1)) == 0:
-        raise ValueError(f"Invalid timeout '{text}': use e.g. 3600, 90m, 2h or 1d")
+        raise InvalidValue(f"Invalid timeout '{text}': use e.g. 3600, 90m, 2h or 1d")
     return int(match.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match.group(2)]
 
 
@@ -136,7 +133,7 @@ def processing_job_request(
 ) -> dict[str, Any]:
     for key, value in env.items():
         if len(value) > ENV_VALUE_MAX:
-            raise ValueError(f"--env {key}: SageMaker allows at most {ENV_VALUE_MAX} characters")
+            raise InvalidValue(f"--env {key}: SageMaker allows at most {ENV_VALUE_MAX} characters")
     request: dict[str, Any] = {
         "ProcessingJobName": name,
         "RoleArn": role,
@@ -367,9 +364,9 @@ def endpoint_config_request(
     variant: dict[str, Any] = {"VariantName": "AllTraffic", "ModelName": model}
     if serverless:
         if memory not in SERVERLESS_MEMORY:
-            raise ValueError(f"endpoint.memory must be one of {', '.join(map(str, SERVERLESS_MEMORY))}")
+            raise InvalidValue(f"endpoint.memory must be one of {', '.join(map(str, SERVERLESS_MEMORY))}")
         if not 1 <= concurrency <= 200:
-            raise ValueError("endpoint.concurrency must be between 1 and 200")
+            raise InvalidValue("endpoint.concurrency must be between 1 and 200")
         variant["ServerlessConfig"] = {"MemorySizeInMB": memory, "MaxConcurrency": concurrency}
     else:
         variant.update({"InstanceType": instance, "InitialInstanceCount": 1})
@@ -389,9 +386,9 @@ def variants_config_request(name: str, variants: list[dict[str, Any]]) -> dict[s
     """Endpoint config with one production variant per {name, model, instance, count, weight}.
     Weights are relative: 80 and 20 send 80% and 20% of requests."""
     if not 1 <= len(variants) <= MAX_VARIANTS:
-        raise ValueError(f"An endpoint takes 1 to {MAX_VARIANTS} variants, got {len(variants)}")
+        raise InvalidValue(f"An endpoint takes 1 to {MAX_VARIANTS} variants, got {len(variants)}")
     if sum(v["weight"] for v in variants) <= 0:
-        raise ValueError("The variants' weights add up to 0: at least one weight must be above 0")
+        raise InvalidValue("The variants' weights add up to 0: at least one weight must be above 0")
     return {
         "EndpointConfigName": name,
         "ProductionVariants": [
@@ -429,7 +426,7 @@ def parse_weights(pairs: list[str]) -> dict[str, float]:
         except ValueError:
             name = ""
         if not name:
-            raise ValueError(f"--weight '{pair}' must look like NAME=NUMBER, e.g. control=80")
+            raise UsageError(f"--weight '{pair}' must look like NAME=NUMBER, e.g. control=80")
     return weights
 
 
@@ -437,11 +434,11 @@ def traffic_request(endpoint: str, current: dict[str, float], weights: dict[str,
     """UpdateEndpointWeightsAndCapacities request: new weights for the named variants only."""
     for name, weight in weights.items():
         if name not in current:
-            raise ValueError(f"No variant '{name}' on {endpoint}. Its variants: {', '.join(sorted(current))}")
+            raise InvalidValue(f"No variant '{name}' on {endpoint}. Its variants: {', '.join(sorted(current))}")
         if weight < 0:
-            raise ValueError(f"Weight of '{name}' must not be below 0")
+            raise InvalidValue(f"Weight of '{name}' must not be below 0")
     if sum({**current, **weights}.values()) <= 0:
-        raise ValueError("That would send no traffic at all: all variants would have weight 0")
+        raise InvalidValue("That would send no traffic at all: all variants would have weight 0")
     return {
         "EndpointName": endpoint,
         "DesiredWeightsAndCapacities": [{"VariantName": n, "DesiredWeight": float(w)} for n, w in weights.items()],
@@ -548,18 +545,24 @@ def deploy(s: boto3.Session, endpoint: str, models: list[dict[str, Any]], config
         sm.create_endpoint(EndpointName=endpoint, EndpointConfigName=config["EndpointConfigName"])
 
 
-def wait_for_endpoint(s: boto3.Session, endpoint: str, poll: float = 15.0) -> dict[str, Any]:
-    """Wait until the endpoint stops changing, printing status changes to stderr."""
+def wait_for_endpoint(s: boto3.Session, endpoint: str, doing: str = "updating", poll: float = 15.0) -> dict[str, Any]:
+    """Wait until the endpoint stops changing, printing status changes to stderr. Ctrl-C stops
+    only the waiting; the message says what the endpoint keeps doing."""
     sm = s.client("sagemaker")
     last = ""
-    while True:
-        desc = sm.describe_endpoint(EndpointName=endpoint)
-        if desc["EndpointStatus"] != last:
-            last = desc["EndpointStatus"]
-            print(f"[status] {last}", file=sys.stderr)
-        if last in ENDPOINT_DONE:
-            return desc
-        time.sleep(poll)
+    try:
+        while True:
+            desc = sm.describe_endpoint(EndpointName=endpoint)
+            if desc["EndpointStatus"] != last:
+                last = desc["EndpointStatus"]
+                print(f"[status] {last}", file=sys.stderr)
+            if last in ENDPOINT_DONE:
+                return desc
+            time.sleep(poll)
+    except KeyboardInterrupt:
+        raise StillRunning(
+            f"Stopped waiting; {endpoint} keeps {doing}. Check it with: easy_sm endpoints describe {endpoint}"
+        ) from None
 
 
 def invoke_endpoint(

@@ -7,7 +7,8 @@ import pytest
 from typer.testing import CliRunner
 
 from easy_sm.__main__ import app
-from easy_sm.config import ConfigError, load
+from easy_sm.config import load
+from easy_sm.errors import ConfigError
 
 runner = CliRunner()
 

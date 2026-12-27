@@ -1,25 +1,24 @@
 """The easy_sm command line."""
 
-import json
 import sys
 from collections.abc import Callable
-from enum import Enum
 from importlib.resources import files
 from pathlib import Path
-from typing import Annotated, Any, NoReturn
+from typing import Annotated, Any
 
 import typer
-from botocore.exceptions import BotoCoreError, ClientError
 
 from easy_sm import cloud, config, image, local
-from easy_sm.cloud import CloudError
-from easy_sm.config import CONFIG_FILE, SETTINGS, Config, ConfigError
-from easy_sm.image import ImageError
+from easy_sm.config import CONFIG_FILE, SETTINGS, Config
+from easy_sm.errors import EasySmError, ImageError, StillRunning, UsageError
+from easy_sm.handler import HANDLED, ErrorHandlingGroup, Run
 from easy_sm.init import create_project
+from easy_sm.output import Format, JsonOutput, Output
 
 app = typer.Typer(
     help="Prototype SageMaker training, jobs and endpoints locally, then run the same commands in the cloud.",
     no_args_is_help=True,
+    cls=ErrorHandlingGroup,
 )
 endpoints = typer.Typer(help="Serve, call and manage endpoints.", no_args_is_help=True)
 app.add_typer(endpoints, name="endpoints")
@@ -40,19 +39,7 @@ ModelOption = Annotated[
 DryRunFlag = Annotated[
     bool, typer.Option("--dry-run", help="Print what would be sent, as JSON, and change nothing")
 ]
-
-
-class Format(str, Enum):
-    table = "table"
-    json = "json"
-
-
 FormatOption = Annotated[Format, typer.Option("--format", help="table for people, json for scripts and agents")]
-# Set by commands run with --format json, so errors come out as JSON too.
-_json_errors = False
-
-# Errors from AWS or our own checks that should end the command with a message, not a traceback.
-AWS_ERRORS = (CloudError, ValueError, ClientError, BotoCoreError)
 
 
 @app.callback()
@@ -62,58 +49,35 @@ def main(
         Path, typer.Option("--config", help="Config file to use instead of ./easy_sm.toml")
     ] = Path(CONFIG_FILE),
 ) -> None:
-    ctx.obj = config_path
+    ctx.obj = Run(config_path)
 
 
-def fail(message: str, code: int = 1) -> NoReturn:
-    """Print the message on stderr (as JSON in --format json mode) and exit."""
-    typer.echo(json.dumps({"error": message, "code": code}) if _json_errors else message, err=True)
-    raise typer.Exit(code)
-
-
-def use_format(fmt: Format) -> bool:
-    """Remember the output format for errors; return True for JSON."""
-    global _json_errors
-    _json_errors = fmt is Format.json
-    return _json_errors
-
-
-def emit_json(data: Any) -> None:
-    typer.echo(json.dumps(data, indent=2, default=lambda o: o.isoformat() if hasattr(o, "isoformat") else str(o)))
+def use_format(ctx: typer.Context, fmt: Format) -> Output:
+    """Use this format for the command's result and for any error after this point."""
+    ctx.obj.output = Output.for_format(fmt)
+    return ctx.obj.output
 
 
 def load_config(ctx: typer.Context) -> Config:
-    """Load the config file chosen by --config, or exit with the error."""
-    try:
-        return config.load(ctx.obj)
-    except ConfigError as e:
-        fail(str(e))
+    """Load the config file chosen by --config."""
+    return config.load(ctx.obj.config_path)
 
 
 def model_config(cfg: Config, model: str | None) -> Config:
     """The config with [models.NAME] folded in, or unchanged without --model."""
     if model is None:
         return cfg
-    try:
-        return cfg.for_model(model)
-    except ConfigError as e:
-        fail(str(e))
+    return cfg.for_model(model)
 
 
 def build_image(cfg: Config) -> str:
     """Build the image if the code changed; return its tag."""
-    try:
-        return image.build(cfg.path.parent, cfg.get("app_name"))
-    except ImageError as e:
-        fail(str(e))
+    return image.build(cfg.path.parent, cfg.get("app_name"))
 
 
 def docker_or_exit(command: list[str], secrets: dict[str, str] | None = None) -> None:
     """Run a container; exit with its exit code if that isn't 0."""
-    try:
-        code = local.docker(command, secrets)
-    except ImageError as e:
-        fail(str(e))
+    code = local.docker(command, secrets)
     if code != 0:
         raise typer.Exit(code)
 
@@ -126,10 +90,7 @@ def init(
     ] = None,
 ) -> None:
     """Create a new project: easy_sm.toml, pyproject.toml, src/train.py, src/predict.py and sample data."""
-    try:
-        created = create_project(path, name)
-    except ConfigError as e:
-        fail(str(e))
+    created = create_project(path, name)
     for file in created:
         typer.echo(file)
 
@@ -137,7 +98,7 @@ def init(
 @app.command()
 def env(ctx: typer.Context, fmt: FormatOption = Format.table) -> None:
     """Show every setting, its value and where the value came from."""
-    as_json = use_format(fmt)
+    output = use_format(ctx, fmt)
     cfg = load_config(ctx)
     rows: list[tuple[str, Any, str]] = []
     try:
@@ -153,14 +114,13 @@ def env(ctx: typer.Context, fmt: FormatOption = Format.table) -> None:
             method = found.method
             via = f"{method}, profile {s.profile_name}" if method == "shared-credentials-file" else method
             rows.append(("aws.account", cloud.account_id(s), f"{s.region_name}, credentials: {via}"))
-    except AWS_ERRORS as e:
+    except HANDLED as e:
         rows.append(("aws.account", None, f"not available ({type(e).__name__})"))
     rows += [(key, *cfg.resolve(key)) for key in SETTINGS]
-    if as_json:
-        emit_json({key: {"value": value, "source": source} for key, value, source in rows})
-        return
-    for key, value, source in rows:
-        typer.echo(f"{key:<22} {'-' if value is None else str(value):<45} {source}")
+    output.show(
+        {key: {"value": value, "source": source} for key, value, source in rows},
+        [f"{key:<22} {'-' if value is None else str(value):<45} {source}" for key, value, source in rows],
+    )
 
 
 @app.command()
@@ -175,7 +135,7 @@ def image_plan(cfg: Config, s: Any = None, account: str | None = None) -> dict[s
     try:
         tag = image.image_tag(cfg.path.parent, cfg.get("app_name"))
     except ImageError as e:
-        fail(f"{e} (--dry-run never runs uv lock; run 'uv lock' or 'easy_sm build' first)")
+        raise ImageError(f"{e} (--dry-run never runs uv lock; run 'uv lock' or 'easy_sm build' first)") from e
     exists = image.exists_locally(tag)
     plan: dict[str, Any] = {"tag": tag, "build": None if exists is None else not exists}
     if s is not None and account:
@@ -189,25 +149,19 @@ def push(ctx: typer.Context, dry_run: DryRunFlag = False) -> None:
     """Build the image if needed, push it to ECR (skipped if already there) and print its URI."""
     cfg = load_config(ctx)
     if dry_run:
-        try:
-            s = cloud.session(cfg)
-            emit_json({"command": "push", "dry_run": True, "image": image_plan(cfg, s, cloud.account_id(s))})
-        except AWS_ERRORS as e:
-            fail(str(e))
+        s = cloud.session(cfg)
+        JsonOutput().show({"command": "push", "dry_run": True, "image": image_plan(cfg, s, cloud.account_id(s))})
         return
     tag = build_image(cfg)
-    try:
-        s = cloud.session(cfg)
-        typer.echo(cloud.push(s, cloud.account_id(s), tag))
-    except AWS_ERRORS as e:
-        fail(str(e))
+    s = cloud.session(cfg)
+    typer.echo(cloud.push(s, cloud.account_id(s), tag))
 
 
 def reject_cloud_options(**options: object) -> None:
     """--local runs in Docker on this machine, so SageMaker-only options make no sense."""
     given = [name for name, value in options.items() if value not in (None, False)]
     if given:
-        fail(f"{', '.join(given)} only apply to SageMaker jobs, not --local", 2)
+        raise UsageError(f"{', '.join(given)} only apply to SageMaker jobs, not --local")
 
 
 def run_cloud_job(
@@ -220,42 +174,35 @@ def run_cloud_job(
 ) -> None:
     """Build and push the image, start the job, print its name, then follow it to the end."""
     if dry_run:
-        try:
-            s = cloud.session(cfg)
-            role = cfg.get("aws.role")
-            if not role:
-                fail("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
-            plan = image_plan(cfg, s, cloud.account_id(s))
-            request = make_request(cloud.job_name(plan["tag"], cloud.now()), plan["uri"], role)
-        except AWS_ERRORS as e:
-            fail(str(e))
-        emit_json({"command": "train" if kind == "training" else "run", "dry_run": True,
-                   "image": plan, "request": request})  # fmt: skip
-        return
-    tag = build_image(cfg)
-    try:
         s = cloud.session(cfg)
         role = cfg.get("aws.role")
         if not role:
-            fail("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
-        uri = cloud.push(s, cloud.account_id(s), tag)
-        name = cloud.job_name(tag, cloud.now())
-        cloud.start(s, kind, make_request(name, uri, role))
-    except AWS_ERRORS as e:
-        fail(str(e))
+            raise EasySmError("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
+        plan = image_plan(cfg, s, cloud.account_id(s))
+        request = make_request(cloud.job_name(plan["tag"], cloud.now()), plan["uri"], role)
+        JsonOutput().show({"command": "train" if kind == "training" else "run", "dry_run": True,
+                           "image": plan, "request": request})  # fmt: skip
+        return
+    tag = build_image(cfg)
+    s = cloud.session(cfg)
+    role = cfg.get("aws.role")
+    if not role:
+        raise EasySmError("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
+    uri = cloud.push(s, cloud.account_id(s), tag)
+    name = cloud.job_name(tag, cloud.now())
+    cloud.start(s, kind, make_request(name, uri, role))
     typer.echo(name)  # stdout: just the job name, so $(easy_sm train) works
     if no_wait:
         return
     try:
         job = cloud.follow(s, kind, name, show_logs=not quiet)
     except KeyboardInterrupt:
-        fail(
+        raise StillRunning(
             f"Stopped following {name}; the job is still running.\n"
-            f"Follow it again: easy_sm jobs logs {name} -f\nStop it: easy_sm jobs cancel {name}",
-            130,
-        )
+            f"Follow it again: easy_sm jobs logs {name} -f\nStop it: easy_sm jobs cancel {name}"
+        ) from None
     if job["status"] != "Completed":
-        fail(f"{name} {job['status']}: {job['reason']}")
+        raise EasySmError(f"{name} {job['status']}: {job['reason']}")
 
 
 def s3_default(cfg: Config, folder: str, create: bool = True) -> str:
@@ -298,14 +245,14 @@ def train(
         data_dir = Path(input_path or "data")
         data_dir = data_dir if data_dir.is_absolute() else project / data_dir
         if not data_dir.is_dir():
-            fail(f"{data_dir} not found")
+            raise EasySmError(f"{data_dir} not found")
         if dry_run:
             plan = image_plan(cfg)
             model_dir, output_dir = local.local_paths(project, model)
             names = list(cloud.container_credentials(cfg.get("aws.region")))
-            emit_json({"command": "train --local", "dry_run": True, "image": plan,
-                       "docker": local.train_command(plan["tag"], data_dir, model_dir, output_dir, names,
-                                                         cfg.get("train.env"))})  # fmt: skip
+            JsonOutput().show({"command": "train --local", "dry_run": True, "image": plan,
+                               "docker": local.train_command(plan["tag"], data_dir, model_dir, output_dir, names,
+                                                             cfg.get("train.env"))})  # fmt: skip
             return
         tag = build_image(cfg)
         model_dir, output_dir = local.local_dirs(project, model)
@@ -316,13 +263,10 @@ def train(
         typer.echo(model_dir)
         return
 
-    try:
-        input_s3 = cfg.get("train.input", input_path) or s3_default(cfg, "data", create=not dry_run)
-        output_s3 = cfg.get("train.output", output) or s3_default(cfg, "models", create=not dry_run)
-        cloud.check_s3_has_data(cloud.session(cfg), input_s3, f"Upload it first: easy_sm data upload data {input_s3}")
-        seconds = cloud.parse_timeout(cfg.get("train.timeout", timeout))
-    except AWS_ERRORS as e:
-        fail(str(e))
+    input_s3 = cfg.get("train.input", input_path) or s3_default(cfg, "data", create=not dry_run)
+    output_s3 = cfg.get("train.output", output) or s3_default(cfg, "models", create=not dry_run)
+    cloud.check_s3_has_data(cloud.session(cfg), input_s3, f"Upload it first: easy_sm data upload data {input_s3}")
+    seconds = cloud.parse_timeout(cfg.get("train.timeout", timeout))
     tags = cloud.training_tags(model, image.git_commit(project, cfg.path.name))
 
     def request(name: str, uri: str, role: str) -> dict[str, Any]:
@@ -356,11 +300,8 @@ def run(
     """
     cfg = load_config(ctx)
     project = cfg.path.parent
-    try:
-        local.check_script(project / "src", command)
-        env_vars = {**(cfg.get("run.env") or {}), **local.parse_env(env_pairs or [])}
-    except ValueError as e:
-        fail(str(e))
+    local.check_script(project / "src", command)
+    env_vars = {**(cfg.get("run.env") or {}), **local.parse_env(env_pairs or [])}
 
     if is_local:
         reject_cloud_options(instance=instance, timeout=timeout, no_wait=no_wait, quiet=quiet)
@@ -368,9 +309,9 @@ def run(
             plan = image_plan(cfg)
             _, output_dir = local.local_paths(project)
             names = list(cloud.container_credentials(cfg.get("aws.region")))
-            emit_json({"command": "run --local", "dry_run": True, "image": plan,
-                       "docker": local.run_command(plan["tag"], project / "data", output_dir, env_vars, command,
-                                                   names)})  # fmt: skip
+            JsonOutput().show({"command": "run --local", "dry_run": True, "image": plan,
+                               "docker": local.run_command(plan["tag"], project / "data", output_dir, env_vars,
+                                                           command, names)})  # fmt: skip
             return
         tag = build_image(cfg)
         _, output_dir = local.local_dirs(project)
@@ -378,10 +319,7 @@ def run(
         docker_or_exit(local.run_command(tag, project / "data", output_dir, env_vars, command, list(secrets)), secrets)
         return
 
-    try:
-        seconds = cloud.parse_timeout(cfg.get("run.timeout", timeout))
-    except ValueError as e:
-        fail(str(e))
+    seconds = cloud.parse_timeout(cfg.get("run.timeout", timeout))
 
     def request(name: str, uri: str, role: str) -> dict[str, Any]:
         return cloud.processing_job_request(
@@ -398,13 +336,13 @@ def serve(
 ) -> None:
     """Serve the model trained with 'train --local' on 127.0.0.1. Ctrl-C stops it."""
     if not is_local:
-        fail("serve only runs locally: use 'easy_sm endpoints serve --local'", 2)
+        raise UsageError("serve only runs locally: use 'easy_sm endpoints serve --local'")
     cfg = load_config(ctx)
     model_config(cfg, model)  # only checks the name: serving uses [endpoint], not [train]
     model_dir, _ = local.local_dirs(cfg.path.parent, model)
     if not any(model_dir.iterdir()):
         train_cmd = "easy_sm train --local" + (f" --model {model}" if model else "")
-        fail(f"{model_dir} is empty. Run '{train_cmd}' first.")
+        raise EasySmError(f"{model_dir} is empty. Run '{train_cmd}' first.")
     tag = build_image(cfg)
     typer.echo(f"Serving {tag} on http://127.0.0.1:{port} (Ctrl-C to stop)", err=True)
     try:
@@ -417,10 +355,7 @@ def serve(
 def endpoint_name(cfg: Config, name: str | None) -> str:
     """NAME argument → [endpoint] name → app_name."""
     chosen = name or cfg.get("endpoint.name") or cfg.get("app_name")
-    try:
-        cloud.check_endpoint_name(chosen)
-    except CloudError as e:
-        fail(str(e))
+    cloud.check_endpoint_name(chosen)
     return chosen
 
 
@@ -499,41 +434,36 @@ def deploy(
     Prints the endpoint name once it is in service on the new config; exits 1 if it fails or rolls back.
     """
     if sum([latest, model is not None, job is not None, tarball is not None, variants]) != 1:
-        fail("Choose exactly one of --latest, --model NAME, --job JOB, --tarball S3 or --variants", 2)
+        raise UsageError("Choose exactly one of --latest, --model NAME, --job JOB, --tarball S3 or --variants")
     if model is not None and model.startswith("s3://"):
-        fail(f"--model takes a model name from easy_sm.toml since 3.0; for an S3 file use: --tarball {model}")
+        raise EasySmError(f"--model takes a model name from easy_sm.toml since 3.0; for an S3 file use: --tarball {model}")
     cfg = load_config(ctx)
     model_config(cfg, model)
     if variants and not cfg.variants:
-        fail(f"No variants in {cfg.path.name}. Add one table per variant, e.g.\n"
-             '[endpoint.variants.control]\nmodel = "baseline"\nweight = 80')  # fmt: skip
+        raise EasySmError(f"No variants in {cfg.path.name}. Add one table per variant, e.g.\n"
+                          '[endpoint.variants.control]\nmodel = "baseline"\nweight = 80')  # fmt: skip
     if variants and cfg.get("endpoint.serverless"):
-        fail("--variants needs instances: set endpoint.serverless = false (serverless endpoints take one model)")
+        raise EasySmError("--variants needs instances: set endpoint.serverless = false (serverless endpoints take one model)")
     endpoint = endpoint_name(cfg, name)
     role = cfg.get("aws.role")
     if not role:
-        fail("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
-    try:
-        s = cloud.session(cfg)
-        if variants:
-            models, config, source = variants_deploy(cfg, s, endpoint, role, instance)
-        else:
-            models, config, source = single_deploy(cfg, s, endpoint, role, latest, model, job, tarball, instance, dry_run)
-        if dry_run:
-            action = "update" if cloud.find_endpoint(s, endpoint) else "create"
-            emit_json({"command": "endpoints deploy", "dry_run": True, "endpoint": endpoint, "action": action,
-                       "source": source, **({"models": models} if variants else {"model": models[0]}),
-                       "endpoint_config": config})  # fmt: skip
-            return
-        cloud.deploy(s, endpoint, models, config)
-        desc = cloud.wait_for_endpoint(s, endpoint)
-    except KeyboardInterrupt:
-        fail(f"Stopped waiting; {endpoint} keeps deploying. Check it with: easy_sm endpoints describe {endpoint}", 130)
-    except AWS_ERRORS as e:
-        fail(str(e))
+        raise EasySmError("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
+    s = cloud.session(cfg)
+    if variants:
+        models, config, source = variants_deploy(cfg, s, endpoint, role, instance)
+    else:
+        models, config, source = single_deploy(cfg, s, endpoint, role, latest, model, job, tarball, instance, dry_run)
+    if dry_run:
+        action = "update" if cloud.find_endpoint(s, endpoint) else "create"
+        JsonOutput().show({"command": "endpoints deploy", "dry_run": True, "endpoint": endpoint, "action": action,
+                           "source": source, **({"models": models} if variants else {"model": models[0]}),
+                           "endpoint_config": config})  # fmt: skip
+        return
+    cloud.deploy(s, endpoint, models, config)
+    desc = cloud.wait_for_endpoint(s, endpoint, "deploying")
     problem = cloud.deploy_outcome(desc, config["EndpointConfigName"])
     if problem:
-        fail(f"{endpoint} {problem}")
+        raise EasySmError(f"{endpoint} {problem}")
     typer.echo(endpoint)
 
 
@@ -550,23 +480,15 @@ def traffic(
     Variants not named keep their weight. Prints the endpoint name once it is in service again.
     """
     if not weight_pairs:
-        fail("Give at least one --weight NAME=NUMBER, e.g. --weight control=50 --weight treatment=50", 2)
-    try:
-        weights = cloud.parse_weights(weight_pairs)
-    except ValueError as e:
-        fail(str(e), 2)
+        raise UsageError("Give at least one --weight NAME=NUMBER, e.g. --weight control=50 --weight treatment=50")
+    weights = cloud.parse_weights(weight_pairs)
     cfg = load_config(ctx)
     endpoint = endpoint_name(cfg, name)
-    try:
-        s = cloud.session(cfg)
-        cloud.set_traffic(s, endpoint, weights)
-        desc = cloud.wait_for_endpoint(s, endpoint)
-    except KeyboardInterrupt:
-        fail(f"Stopped waiting; {endpoint} keeps updating. Check it with: easy_sm endpoints describe {endpoint}", 130)
-    except AWS_ERRORS as e:
-        fail(str(e))
+    s = cloud.session(cfg)
+    cloud.set_traffic(s, endpoint, weights)
+    desc = cloud.wait_for_endpoint(s, endpoint)
     if desc["EndpointStatus"] != "InService":
-        fail(f"{endpoint} {desc['EndpointStatus']}: {desc.get('FailureReason', 'no reason given')}")
+        raise EasySmError(f"{endpoint} {desc['EndpointStatus']}: {desc.get('FailureReason', 'no reason given')}")
     typer.echo(endpoint)
 
 
@@ -582,18 +504,13 @@ def rollback(
     """
     cfg = load_config(ctx)
     endpoint = endpoint_name(cfg, name)
-    try:
-        s = cloud.session(cfg)
-        target = cloud.rollback(s, endpoint)
-        typer.echo(f"Rolling back to {target}", err=True)
-        desc = cloud.wait_for_endpoint(s, endpoint)
-    except KeyboardInterrupt:
-        fail(f"Stopped waiting; {endpoint} keeps updating. Check it with: easy_sm endpoints describe {endpoint}", 130)
-    except AWS_ERRORS as e:
-        fail(str(e))
+    s = cloud.session(cfg)
+    target = cloud.rollback(s, endpoint)
+    typer.echo(f"Rolling back to {target}", err=True)
+    desc = cloud.wait_for_endpoint(s, endpoint)
     problem = cloud.deploy_outcome(desc, target)
     if problem:
-        fail(f"{endpoint} {problem}")
+        raise EasySmError(f"{endpoint} {problem}")
     typer.echo(endpoint)
 
 
@@ -614,45 +531,31 @@ def invoke(
     ] = None,
 ) -> None:
     """Send one prediction request and print the response."""
-    try:
-        body = local.request_body(data)
-    except OSError as e:
-        fail(str(e))
+    body = local.request_body(data)
     if is_local:
         if variant:
-            fail("--variant applies to SageMaker endpoints only: a local endpoint serves one model", 2)
-        try:
-            status, response = local.invoke(port, body, content_type)
-        except ImageError as e:
-            fail(str(e))
+            raise UsageError("--variant applies to SageMaker endpoints only: a local endpoint serves one model")
+        status, response = local.invoke(port, body, content_type)
         if status != 200:
-            fail(f"HTTP {status}: {response.decode()}")
+            raise EasySmError(f"HTTP {status}: {response.decode()}")
         typer.echo(response.decode())
         return
     cfg = load_config(ctx)
-    try:
-        typer.echo(
-            cloud.invoke_endpoint(cloud.session(cfg), endpoint_name(cfg, name), body, content_type, variant).decode()
-        )
-    except AWS_ERRORS as e:
-        fail(str(e))
+    typer.echo(
+        cloud.invoke_endpoint(cloud.session(cfg), endpoint_name(cfg, name), body, content_type, variant).decode()
+    )
 
 
 @endpoints.command("ls")
 def list_endpoints(ctx: typer.Context, fmt: FormatOption = Format.table) -> None:
     """List endpoints in this account and region, newest first: name, status, created."""
-    as_json = use_format(fmt)
+    output = use_format(ctx, fmt)
     cfg = load_config(ctx)
-    try:
-        rows = cloud.list_endpoints(cloud.session(cfg))
-    except AWS_ERRORS as e:
-        fail(str(e))
-    if as_json:
-        emit_json([{"name": r["EndpointName"], "status": r["EndpointStatus"], "created": r["CreationTime"]}
-                   for r in rows])  # fmt: skip
-        return
-    for row in rows:
-        typer.echo(f"{row['EndpointName']:<40} {row['EndpointStatus']:<14} {row['CreationTime']:%Y-%m-%d %H:%M}")
+    rows = cloud.list_endpoints(cloud.session(cfg))
+    output.show(
+        [{"name": r["EndpointName"], "status": r["EndpointStatus"], "created": r["CreationTime"]} for r in rows],
+        [f"{r['EndpointName']:<40} {r['EndpointStatus']:<14} {r['CreationTime']:%Y-%m-%d %H:%M}" for r in rows],
+    )
 
 
 @endpoints.command()
@@ -662,19 +565,12 @@ def describe(
     fmt: FormatOption = Format.table,
 ) -> None:
     """Show an endpoint's status, size, model data and image."""
-    as_json = use_format(fmt)
+    output = use_format(ctx, fmt)
     cfg = load_config(ctx)
-    try:
-        details = cloud.endpoint_details(cloud.session(cfg), endpoint_name(cfg, name))
-    except AWS_ERRORS as e:
-        fail(str(e))
-    if as_json:
-        emit_json(dict(cloud.describe_lines(details)))
-        return
+    details = cloud.endpoint_details(cloud.session(cfg), endpoint_name(cfg, name))
     lines = cloud.describe_lines(details)
     width = max(len(label) for label, _ in lines)  # per-variant labels such as 'treatment model data' are long
-    for label, value in lines:
-        typer.echo(f"{label:<{width}}  {value}")
+    output.show(dict(lines), [f"{label:<{width}}  {value}" for label, value in lines])
 
 
 @endpoints.command()
@@ -687,23 +583,13 @@ def delete(
 ) -> None:
     """Delete an endpoint. Models and older configs are kept; nothing else is removed."""
     cfg = load_config(ctx)
-    try:
-        cloud.check_endpoint_name(name)
-        deleted = cloud.delete_endpoint(cloud.session(cfg), name, delete_config)
-    except AWS_ERRORS as e:
-        fail(str(e))
+    cloud.check_endpoint_name(name)
+    deleted = cloud.delete_endpoint(cloud.session(cfg), name, delete_config)
     for item in deleted:
         typer.echo(f"deleted {item}")
 
 
 JobArgument = Annotated[str, typer.Argument(help="Job name, e.g. from 'easy_sm jobs ls -q'")]
-
-
-def session_or_exit(cfg: Config) -> Any:
-    try:
-        return cloud.session(cfg)
-    except AWS_ERRORS as e:
-        fail(str(e))
 
 
 @jobs.command("ls")
@@ -714,39 +600,23 @@ def list_jobs(
     fmt: FormatOption = Format.table,
 ) -> None:
     """This app's training and processing jobs, newest first: name, kind, status, created, duration."""
-    as_json = use_format(fmt)
+    output = use_format(ctx, fmt)
     cfg = load_config(ctx)
-    try:
-        rows = cloud.list_jobs(session_or_exit(cfg), cfg.get("app_name"), limit)
-    except AWS_ERRORS as e:
-        fail(str(e))
-    if as_json:
-        emit_json(rows)
-        return
-    for row in rows:
-        if quiet:
-            typer.echo(row["name"])
-        else:
-            typer.echo(f"{row['name']:<42} {row['kind']:<6} {row['status']:<11} "
-                       f"{row['created']:%Y-%m-%d %H:%M}  {row['duration']}")  # fmt: skip
+    rows = cloud.list_jobs(cloud.session(cfg), cfg.get("app_name"), limit)
+    table = [f"{r['name']:<42} {r['kind']:<6} {r['status']:<11} {r['created']:%Y-%m-%d %H:%M}  {r['duration']}"
+             for r in rows]  # fmt: skip
+    output.show(rows, [r["name"] for r in rows] if quiet else table)
 
 
 @jobs.command()
 def inspect(ctx: typer.Context, name: JobArgument, fmt: FormatOption = Format.table) -> None:
     """Show a job's status, instance, image, data locations, duration and failure reason."""
-    as_json = use_format(fmt)
-    s = session_or_exit(load_config(ctx))
-    try:
-        kind, job = cloud.find_job(s, name)
-        tags = cloud.job_tags(s, job["TrainingJobArn"]) if kind == "training" else {}
-    except AWS_ERRORS as e:
-        fail(str(e))
+    output = use_format(ctx, fmt)
+    s = cloud.session(load_config(ctx))
+    kind, job = cloud.find_job(s, name)
+    tags = cloud.job_tags(s, job["TrainingJobArn"]) if kind == "training" else {}
     lines = cloud.inspect_lines(kind, job, cloud.now(), tags)
-    if as_json:
-        emit_json(dict(lines))
-        return
-    for label, value in lines:
-        typer.echo(f"{label:<10} {value}")
+    output.show(dict(lines), [f"{label:<10} {value}" for label, value in lines])
 
 
 @jobs.command()
@@ -756,7 +626,7 @@ def logs(
     follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep printing new lines until the job ends")] = False,
 ) -> None:
     """Print a job's log lines (stdout), as \\[host] message."""
-    s = session_or_exit(load_config(ctx))
+    s = cloud.session(load_config(ctx))
     try:
         kind, _ = cloud.find_job(s, name)
         if follow:
@@ -765,36 +635,28 @@ def logs(
             for line in cloud.new_log_lines(s, kind, name, {}):
                 typer.echo(line)
     except KeyboardInterrupt:
-        raise typer.Exit(130)
-    except AWS_ERRORS as e:
-        fail(str(e))
+        raise typer.Exit(130) from None
 
 
 @jobs.command()
 def cancel(ctx: typer.Context, name: JobArgument) -> None:
     """Stop a running job. Prints the job name."""
-    s = session_or_exit(load_config(ctx))
-    try:
-        kind, job = cloud.find_job(s, name)
-        status = job["TrainingJobStatus" if kind == "training" else "ProcessingJobStatus"]
-        if status != "InProgress":
-            fail(f"{name} is {status}; only InProgress jobs can be stopped")
-        cloud.stop_job(s, kind, name)
-    except AWS_ERRORS as e:
-        fail(str(e))
+    s = cloud.session(load_config(ctx))
+    kind, job = cloud.find_job(s, name)
+    status = job["TrainingJobStatus" if kind == "training" else "ProcessingJobStatus"]
+    if status != "InProgress":
+        raise EasySmError(f"{name} is {status}; only InProgress jobs can be stopped")
+    cloud.stop_job(s, kind, name)
     typer.echo(name)
 
 
 @jobs.command()
 def artifacts(ctx: typer.Context, name: JobArgument) -> None:
     """Print the S3 path of a training job's model.tar.gz."""
-    try:
-        kind, job = cloud.find_job(session_or_exit(load_config(ctx)), name)
-    except AWS_ERRORS as e:
-        fail(str(e))
+    kind, job = cloud.find_job(cloud.session(load_config(ctx)), name)
     # SageMaker records a model path even for failed jobs, so the status decides, as for deploy.
     if kind != "training" or job["TrainingJobStatus"] != "Completed":
-        fail(f"{name} has no usable model: only completed training jobs do")
+        raise EasySmError(f"{name} has no usable model: only completed training jobs do")
     typer.echo(job["ModelArtifacts"]["S3ModelArtifacts"])
 
 
@@ -810,15 +672,12 @@ def upload_data(
     cfg = load_config(ctx)
     folder = local_dir if local_dir.is_absolute() else cfg.path.parent / local_dir
     if not folder.is_dir():
-        fail(f"{folder} not found")
-    try:
-        target = s3_path or cfg.get("train.input") or s3_default(cfg, "data")
-        plan = cloud.upload_plan(folder, target)
-        if not plan:
-            fail(f"{folder} has no files to upload")
-        cloud.upload(session_or_exit(cfg), plan)
-    except AWS_ERRORS as e:
-        fail(str(e))
+        raise EasySmError(f"{folder} not found")
+    target = s3_path or cfg.get("train.input") or s3_default(cfg, "data")
+    plan = cloud.upload_plan(folder, target)
+    if not plan:
+        raise EasySmError(f"{folder} has no files to upload")
+    cloud.upload(cloud.session(cfg), plan)
     typer.echo(target)
 
 
@@ -838,10 +697,7 @@ def dockerfile_command(ctx: typer.Context) -> None:
     After an upgrade, compare: easy_sm dockerfile | diff - Dockerfile
     """
     cfg = load_config(ctx)
-    try:
-        text = image.dockerfile(image.python_version(cfg.path.parent))
-    except ImageError as e:
-        fail(str(e))
+    text = image.dockerfile(image.python_version(cfg.path.parent))
     typer.echo(DOCKERFILE_HEADER + text, nl=False)
 
 
@@ -854,7 +710,7 @@ def skill(
 ) -> None:
     """Write a SKILL.md that teaches coding agents (e.g. Claude Code) how to use easy_sm. Never overwrites."""
     if path.exists():
-        fail(f"Not overwriting {path}; delete it first to get this version's guide")
+        raise EasySmError(f"Not overwriting {path}; delete it first to get this version's guide")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text((files("easy_sm") / "skill.md").read_text())
     typer.echo(path)

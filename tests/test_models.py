@@ -15,7 +15,8 @@ from easy_sm.cloud import (
     training_job_request,
     training_tags,
 )
-from easy_sm.config import MODEL_ENV, Config, ConfigError, load
+from easy_sm.config import MODEL_ENV, Config, load
+from easy_sm.errors import ConfigError
 from easy_sm.image import git_commit
 from easy_sm.local import local_paths
 

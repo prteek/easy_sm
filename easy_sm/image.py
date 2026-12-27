@@ -11,15 +11,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+from easy_sm.errors import ImageError
+
 RUNTIME_DIR = Path(__file__).parent / "runtime"
 UV_VERSION = "0.11.1"
 GUNICORN_VERSION = "23.0.0"
 # SageMaker runs x86 machines; on an ARM Mac Docker emulates this (slower, but it works).
 PLATFORM = "linux/amd64"
-
-
-class ImageError(Exception):
-    """The image can't be built."""
 
 
 def python_version(project_dir: Path) -> str:

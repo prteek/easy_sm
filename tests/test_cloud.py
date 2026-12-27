@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 import pytest
 
 from easy_sm.cloud import (
-    CloudError,
     ecr_uri,
     host_of,
     job_name,
@@ -15,6 +14,7 @@ from easy_sm.cloud import (
     split_s3,
     training_job_request,
 )
+from easy_sm.errors import CloudError
 
 WHEN = datetime(2026, 11, 4, 15, 30, 0, tzinfo=UTC)
 

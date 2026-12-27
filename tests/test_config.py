@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from easy_sm.config import Config, ConfigError, check_app_name, load
+from easy_sm.config import Config, check_app_name, load
+from easy_sm.errors import ConfigError
 
 NO_ENV: dict[str, str] = {}
 

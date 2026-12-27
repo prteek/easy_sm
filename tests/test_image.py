@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from easy_sm.errors import ImageError
 from easy_sm.image import (
-    ImageError,
     build_command,
     dockerfile,
     image_files,

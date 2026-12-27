@@ -9,7 +9,6 @@ from typer.testing import CliRunner
 
 from easy_sm.__main__ import app
 from easy_sm.cloud import (
-    CloudError,
     describe_lines,
     invoke_request,
     parse_weights,
@@ -19,7 +18,8 @@ from easy_sm.cloud import (
     variants_config_request,
     with_previous_config,
 )
-from easy_sm.config import ConfigError, load
+from easy_sm.config import load
+from easy_sm.errors import CloudError, ConfigError
 
 runner = CliRunner()
 WHEN = datetime(2026, 12, 10, 15, 30, 0, tzinfo=UTC)

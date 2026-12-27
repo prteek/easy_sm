@@ -4,7 +4,8 @@ from types import ModuleType
 
 import pytest
 
-from easy_sm.config import ConfigError, load
+from easy_sm.config import load
+from easy_sm.errors import ConfigError
 from easy_sm.init import app_name_from_folder, create_project
 
 

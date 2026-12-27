@@ -12,7 +12,8 @@ import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
 
-from easy_sm.image import PLATFORM, ImageError
+from easy_sm.errors import ImageError, InvalidValue
+from easy_sm.image import PLATFORM
 
 LOCAL_DIR = ".easy_sm"  # model and outputs of local runs, inside the project
 
@@ -100,7 +101,7 @@ def parse_env(pairs: list[str]) -> dict[str, str]:
     for pair in pairs:
         key, sep, value = pair.partition("=")
         if not sep or not key:
-            raise ValueError(f"--env '{pair}' must look like KEY=VALUE")
+            raise InvalidValue(f"--env '{pair}' must look like KEY=VALUE")
         env[key] = value
     return env
 
@@ -108,13 +109,16 @@ def parse_env(pairs: list[str]) -> dict[str, str]:
 def check_script(src_dir: Path, command: list[str]) -> None:
     """Catch a mistyped script name before starting a container (or, later, a cloud machine)."""
     if command and command[0].endswith(".py") and not (src_dir / command[0]).is_file():
-        raise ValueError(f"{src_dir / command[0]} not found")
+        raise InvalidValue(f"{src_dir / command[0]} not found")
 
 
 def request_body(data: str) -> bytes:
     """'-d {...}' is sent as is; '-d @file.json' sends the file's contents."""
     if data.startswith("@"):
-        return Path(data[1:]).read_bytes()
+        try:
+            return Path(data[1:]).read_bytes()
+        except OSError as e:
+            raise InvalidValue(str(e)) from e
     return data.encode()
 
 

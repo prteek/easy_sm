@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 import pytest
 
 from easy_sm.cloud import (
-    CloudError,
     check_endpoint_name,
     deploy_outcome,
     describe_lines,
@@ -15,6 +14,7 @@ from easy_sm.cloud import (
     pick_latest,
     resource_name,
 )
+from easy_sm.errors import CloudError
 
 WHEN = datetime(2026, 11, 4, 15, 30, 0, tzinfo=UTC)
 HASH = "a1b2c3d4e5f6"

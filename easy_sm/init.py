@@ -5,7 +5,8 @@ from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
 
-from easy_sm.config import ConfigError, check_app_name
+from easy_sm.config import check_app_name
+from easy_sm.errors import ConfigError
 
 PLACEHOLDER = "__APP_NAME__"
 

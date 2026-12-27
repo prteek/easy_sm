@@ -4,7 +4,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from easy_sm.cloud import CloudError, fmt_duration, inspect_lines, job_rows, upload_plan
+from easy_sm.cloud import fmt_duration, inspect_lines, job_rows, upload_plan
+from easy_sm.errors import CloudError
 
 T0 = datetime(2026, 11, 4, 12, 0, 0, tzinfo=UTC)
 
