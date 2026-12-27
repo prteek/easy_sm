@@ -9,13 +9,13 @@ import pytest
 from typer.testing import CliRunner
 
 from easy_sm.__main__ import app
+from easy_sm.aws import ResourceName
 from easy_sm.cloud import (
     describe_lines,
     invoke_request,
     parse_weights,
     rollback_target,
     traffic_request,
-    variant_model_name,
     variants_config_request,
     with_previous_config,
 )
@@ -117,8 +117,8 @@ def test_variants_config_has_one_production_variant_each_with_its_weight():
 
 
 def test_each_variant_gets_its_own_model_name_that_fits_63_characters():
-    control = variant_model_name("a" * 63, "control", HASH, WHEN)
-    treatment = variant_model_name("a" * 63, "treatment", HASH, WHEN)
+    control = str(ResourceName.for_variant("a" * 63, "control", HASH, WHEN))
+    treatment = str(ResourceName.for_variant("a" * 63, "treatment", HASH, WHEN))
     assert control != treatment
     assert len(control) <= 63 and len(treatment) <= 63
 

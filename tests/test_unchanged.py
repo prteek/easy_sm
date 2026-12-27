@@ -11,13 +11,13 @@ import pytest
 from typer.testing import CliRunner
 
 from easy_sm.__main__ import app
+from easy_sm.aws import ResourceName
 from easy_sm.cloud import (
     endpoint_config_request,
     model_request,
     processing_job_request,
     traffic_request,
     training_job_request,
-    variant_model_name,
     variants_config_request,
 )
 from easy_sm.image import Image
@@ -141,7 +141,7 @@ def test_whole_traffic_request():
 
 
 def test_variant_model_name():
-    assert variant_model_name("churn", "control", "a1b2c3d4e5f6", WHEN) == "churn-control-20261104-153000-a1b2c3d4e5f6"
+    assert str(ResourceName.for_variant("churn", "control", "a1b2c3d4e5f6", WHEN)) == "churn-control-20261104-153000-a1b2c3d4e5f6"
 
 
 def test_image_hash_of_known_files():

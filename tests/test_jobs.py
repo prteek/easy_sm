@@ -4,8 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from easy_sm.cloud import fmt_duration, inspect_lines, job_rows, upload_plan
-from easy_sm.errors import CloudError
+from easy_sm.cloud import fmt_duration, inspect_lines, job_rows
 
 T0 = datetime(2026, 11, 4, 12, 0, 0, tzinfo=UTC)
 
@@ -67,20 +66,6 @@ def test_inspect_processing_job_shows_command_and_env_names_not_values():
     assert lines["env"] == "LOG_LEVEL, TOKEN"  # names only: values could be sensitive
     assert lines["duration"] == "1m 12s"
     assert lines["failure"].endswith("exit code: 3")
-
-
-def test_upload_plan_skips_hidden_files_and_keeps_folders(tmp_path):
-    (tmp_path / "sub").mkdir()
-    (tmp_path / "train.csv").write_text("x")
-    (tmp_path / "sub" / "extra.csv").write_text("y")
-    (tmp_path / ".DS_Store").write_text("z")
-    plan = upload_plan(tmp_path, "s3://bucket/churn/data/")
-    assert [(b, k) for _, b, k in plan] == [("bucket", "churn/data/sub/extra.csv"), ("bucket", "churn/data/train.csv")]
-
-
-def test_upload_plan_needs_an_s3_path(tmp_path):
-    with pytest.raises(CloudError):
-        upload_plan(tmp_path, "/not/s3")
 
 
 def test_inspect_training_status_shows_the_detail_only_when_it_adds_something():

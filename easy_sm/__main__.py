@@ -9,6 +9,7 @@ from typing import Annotated, Any
 import typer
 
 from easy_sm import cloud, local
+from easy_sm.aws import Aws, ResourceName, S3Path
 from easy_sm.config import CONFIG_FILE, SETTINGS, Config
 from easy_sm.containers import Container, RunContainer, ServeContainer, TrainContainer
 from easy_sm.docker import Docker
@@ -17,6 +18,7 @@ from easy_sm.handler import HANDLED, ErrorHandlingGroup, Run
 from easy_sm.image import Image
 from easy_sm.output import Format, JsonOutput, Output
 from easy_sm.project import Project
+from easy_sm.publishing import EcrPublisher, ImagePublisher
 
 app = typer.Typer(
     help="Prototype SageMaker training, jobs and endpoints locally, then run the same commands in the cloud.",
@@ -66,12 +68,8 @@ def open_project(ctx: typer.Context) -> Project:
     return Project.open(ctx.obj.config_path)
 
 
-def build_image(project: Project, docker: Docker) -> Image:
-    """Build the image if the code changed; return it."""
-    project.lock()
-    image = Image.of(project)
-    image.build(docker)
-    return image
+def connect(cfg: Config) -> Aws:
+    return Aws.connect(cfg.get("aws.region"))
 
 
 def run_or_exit(container: Container, docker: Docker) -> None:
@@ -105,14 +103,11 @@ def env(ctx: typer.Context, fmt: FormatOption = Format.table) -> None:
     except ImageError:
         rows.append(("image", None, "run 'easy_sm build'"))
     try:
-        s = cloud.session(cfg)
-        found = s.get_credentials()
-        if found is None:
+        aws = connect(cfg)
+        if aws.credential_source is None:
             rows.append(("aws.account", None, "no AWS credentials found"))
         else:
-            method = found.method
-            via = f"{method}, profile {s.profile_name}" if method == "shared-credentials-file" else method
-            rows.append(("aws.account", cloud.account_id(s), f"{s.region_name}, credentials: {via}"))
+            rows.append(("aws.account", aws.account, f"{aws.region}, credentials: {aws.credential_source}"))
     except HANDLED as e:
         rows.append(("aws.account", None, f"not available ({type(e).__name__})"))
     rows += [(key, *cfg.resolve(key)) for key in SETTINGS]
@@ -125,35 +120,18 @@ def env(ctx: typer.Context, fmt: FormatOption = Format.table) -> None:
 @app.command()
 def build(ctx: typer.Context) -> None:
     """Build the project's Docker image (skipped if this exact image already exists) and print its tag."""
-    typer.echo(build_image(open_project(ctx), ctx.obj.docker).tag)
-
-
-def image_plan(project: Project, docker: Docker, s: Any = None, account: str | None = None) -> dict[str, Any]:
-    """For --dry-run: the image tag the code would get, and whether build/push would happen.
-    Read-only: never runs uv lock, docker build or docker push."""
-    try:
-        image = Image.of(project)
-    except ImageError as e:
-        raise ImageError(f"{e} (--dry-run never runs uv lock; run 'uv lock' or 'easy_sm build' first)") from e
-    exists = image.exists(docker)
-    plan: dict[str, Any] = {"tag": image.tag, "build": None if exists is None else not exists}
-    if s is not None and account:
-        plan["uri"] = cloud.ecr_uri(account, s.region_name, image.tag)
-        plan["push"] = not cloud.in_ecr(s, image.tag)
-    return plan
+    typer.echo(EcrPublisher(open_project(ctx), ctx.obj.docker).build().tag)
 
 
 @app.command()
 def push(ctx: typer.Context, dry_run: DryRunFlag = False) -> None:
     """Build the image if needed, push it to ECR (skipped if already there) and print its URI."""
-    project, docker = open_project(ctx), ctx.obj.docker
+    project = open_project(ctx)
+    image = ImagePublisher.choose(dry_run, project, ctx.obj.docker).publish(connect(project.config))
     if dry_run:
-        s = cloud.session(project.config)
-        JsonOutput().show({"command": "push", "dry_run": True, "image": image_plan(project, docker, s, cloud.account_id(s))})
+        JsonOutput().show({"command": "push", "dry_run": True, "image": image.plan})
         return
-    tag = build_image(project, docker).tag
-    s = cloud.session(project.config)
-    typer.echo(cloud.push(s, cloud.account_id(s), tag, docker))
+    typer.echo(image.uri)
 
 
 def reject_cloud_options(**options: object) -> None:
@@ -166,6 +144,7 @@ def reject_cloud_options(**options: object) -> None:
 def run_cloud_job(
     project: Project,
     docker: Docker,
+    aws: Aws,
     kind: str,
     make_request: Callable[[str, str, str], dict[str, Any]],
     no_wait: bool,
@@ -173,30 +152,22 @@ def run_cloud_job(
     dry_run: bool = False,
 ) -> None:
     """Build and push the image, start the job, print its name, then follow it to the end."""
-    cfg = project.config
-    if dry_run:
-        s = cloud.session(cfg)
-        role = cfg.get("aws.role")
-        if not role:
-            raise EasySmError("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
-        plan = image_plan(project, docker, s, cloud.account_id(s))
-        request = make_request(cloud.job_name(plan["tag"], cloud.now()), plan["uri"], role)
-        JsonOutput().show({"command": "train" if kind == "training" else "run", "dry_run": True,
-                           "image": plan, "request": request})  # fmt: skip
-        return
-    tag = build_image(project, docker).tag
-    s = cloud.session(cfg)
-    role = cfg.get("aws.role")
+    role = project.config.get("aws.role")
     if not role:
         raise EasySmError("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
-    uri = cloud.push(s, cloud.account_id(s), tag, docker)
-    name = cloud.job_name(tag, cloud.now())
-    cloud.start(s, kind, make_request(name, uri, role))
+    image = ImagePublisher.choose(dry_run, project, docker).publish(aws)
+    name = str(ResourceName.for_job(image.tag, cloud.now()))
+    request = make_request(name, image.uri, role)
+    if dry_run:
+        JsonOutput().show({"command": "train" if kind == "training" else "run", "dry_run": True,
+                           "image": image.plan, "request": request})  # fmt: skip
+        return
+    cloud.start(aws, kind, request)
     typer.echo(name)  # stdout: just the job name, so $(easy_sm train) works
     if no_wait:
         return
     try:
-        job = cloud.follow(s, kind, name, show_logs=not quiet)
+        job = cloud.follow(aws, kind, name, show_logs=not quiet)
     except KeyboardInterrupt:
         raise StillRunning(
             f"Stopped following {name}; the job is still running.\n"
@@ -206,13 +177,12 @@ def run_cloud_job(
         raise EasySmError(f"{name} {job['status']}: {job['reason']}")
 
 
-def s3_default(cfg: Config, folder: str, create: bool = True) -> str:
+def s3_default(aws: Aws, cfg: Config, folder: str, create: bool = True) -> str:
     """s3://sagemaker-<region>-<account>/<app>/<folder>, creating the bucket if needed (not for --dry-run)."""
-    s = cloud.session(cfg)
-    bucket = cloud.default_bucket(cloud.account_id(s), s.region_name)
+    path = S3Path(f"s3://{aws.default_bucket}/{cfg.get('app_name')}/{folder}")
     if create:
-        cloud.ensure_bucket(s, bucket)
-    return f"s3://{bucket}/{cfg.get('app_name')}/{folder}"
+        path.ensure_bucket(aws)
+    return path.uri
 
 
 @app.command()
@@ -246,17 +216,17 @@ def train(
         data_dir = project.folder(input_path or "data")
         if not data_dir.is_dir():
             raise EasySmError(f"{data_dir} not found")
-        plan = image_plan(project, docker) if dry_run else {}
+        image = ImagePublisher.choose(dry_run, project, docker).build()
         container = TrainContainer(
-            tag=plan["tag"] if dry_run else build_image(project, docker).tag,
+            tag=image.tag,
             env=cfg.get("train.env") or {},
-            credentials=cloud.container_credentials(cfg.get("aws.region")),
+            credentials=Aws.container_credentials(cfg.get("aws.region")),
             data_dir=data_dir,
             model_dir=project.model_dir(model),
             output_dir=project.output_dir,
         )
         if dry_run:
-            JsonOutput().show({"command": "train --local", "dry_run": True, "image": plan,
+            JsonOutput().show({"command": "train --local", "dry_run": True, "image": image.plan,
                                "docker": container.command()})  # fmt: skip
             return
         project.make_local_dirs(model)
@@ -265,9 +235,10 @@ def train(
         typer.echo(container.model_dir)
         return
 
-    input_s3 = cfg.get("train.input", input_path) or s3_default(cfg, "data", create=not dry_run)
-    output_s3 = cfg.get("train.output", output) or s3_default(cfg, "models", create=not dry_run)
-    cloud.check_s3_has_data(cloud.session(cfg), input_s3, f"Upload it first: easy_sm data upload data {input_s3}")
+    aws = connect(cfg)
+    input_s3 = cfg.get("train.input", input_path) or s3_default(aws, cfg, "data", create=not dry_run)
+    output_s3 = cfg.get("train.output", output) or s3_default(aws, cfg, "models", create=not dry_run)
+    S3Path(input_s3).require_data(aws, f"Upload it first: easy_sm data upload data {input_s3}")
     seconds = cloud.parse_timeout(cfg.get("train.timeout", timeout))
     tags = cloud.training_tags(model, project.git_commit())
 
@@ -277,7 +248,7 @@ def train(
             input_s3, output_s3, seconds, cfg.get("train.env"), tags,
         )  # fmt: skip
 
-    run_cloud_job(project, docker, "training", request, no_wait, quiet, dry_run)
+    run_cloud_job(project, docker, aws, "training", request, no_wait, quiet, dry_run)
 
 
 @app.command(context_settings={"allow_interspersed_args": False})
@@ -307,17 +278,17 @@ def run(
 
     if is_local:
         reject_cloud_options(instance=instance, timeout=timeout, no_wait=no_wait, quiet=quiet)
-        plan = image_plan(project, docker) if dry_run else {}
+        image = ImagePublisher.choose(dry_run, project, docker).build()
         container = RunContainer(
-            tag=plan["tag"] if dry_run else build_image(project, docker).tag,
+            tag=image.tag,
             env=env_vars,
-            credentials=cloud.container_credentials(cfg.get("aws.region")),
+            credentials=Aws.container_credentials(cfg.get("aws.region")),
             data_dir=project.data_dir,
             output_dir=project.output_dir,
             program=command,
         )
         if dry_run:
-            JsonOutput().show({"command": "run --local", "dry_run": True, "image": plan,
+            JsonOutput().show({"command": "run --local", "dry_run": True, "image": image.plan,
                                "docker": container.command()})  # fmt: skip
             return
         project.make_local_dirs()
@@ -332,7 +303,7 @@ def run(
             cfg.get("run.input"), cfg.get("run.output"), seconds,
         )  # fmt: skip
 
-    run_cloud_job(project, docker, "processing", request, no_wait, quiet, dry_run)
+    run_cloud_job(project, docker, connect(cfg), "processing", request, no_wait, quiet, dry_run)
 
 
 @endpoints.command()
@@ -350,13 +321,13 @@ def serve(
     if not any(model_dir.iterdir()):
         train_cmd = "easy_sm train --local" + (f" --model {model}" if model else "")
         raise EasySmError(f"{model_dir} is empty. Run '{train_cmd}' first.")
-    tag = build_image(project, docker).tag
+    tag = EcrPublisher(project, docker).build().tag
     typer.echo(f"Serving {tag} on http://127.0.0.1:{port} (Ctrl-C to stop)", err=True)
     try:
         container = ServeContainer(
             tag=tag,
             env=cfg.get("endpoint.env") or {},
-            credentials=cloud.container_credentials(cfg.get("aws.region")),
+            credentials=Aws.container_credentials(cfg.get("aws.region")),
             model_dir=model_dir,
             port=port,
         )
@@ -373,30 +344,27 @@ def endpoint_name(cfg: Config, name: str | None) -> str:
 
 
 def single_deploy(
-    project: Project, docker: Docker, s: Any, endpoint: str, role: str, latest: bool, model: str | None, job: str | None,
+    project: Project, docker: Docker, aws: Aws, endpoint: str, role: str, latest: bool, model: str | None, job: str | None,
     tarball: str | None, instance: str | None, dry_run: bool,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     """(models, endpoint config, source) for one model: a job, the newest job, or an S3 tarball."""
     cfg = project.config
     if tarball:
-        cloud.check_s3_has_data(s, tarball, "Check the path; easy_sm jobs artifacts JOB prints a job's model")
-        if dry_run:
-            plan = image_plan(project, docker, s, cloud.account_id(s))
-            image_uri, source = plan["uri"], {"tarball": tarball, "image": plan}
-        else:
-            image_uri, source = cloud.push(s, cloud.account_id(s), build_image(project, docker).tag, docker), {"tarball": tarball}
+        S3Path(tarball).require_data(aws, "Check the path; easy_sm jobs artifacts JOB prints a job's model")
+        image = ImagePublisher.choose(dry_run, project, docker).publish(aws)
+        image_uri, source = image.uri, {"tarball": tarball, **({"image": image.plan} if dry_run else {})}
         model_s3 = tarball
     else:
         if job:
             source_job = job
         elif model:
-            source_job = cloud.latest_model_job(s, cfg.get("app_name"), model)
+            source_job = cloud.latest_model_job(aws, cfg.get("app_name"), model)
         else:
-            source_job = cloud.latest_job(s, cfg.get("app_name"))
-        model_s3, image_uri = cloud.job_source(s, source_job)
+            source_job = cloud.latest_job(aws, cfg.get("app_name"))
+        model_s3, image_uri = cloud.job_source(aws, source_job)
         source = {"job": source_job}
         typer.echo(f"Deploying {source_job}", err=True)
-    resource = cloud.resource_name(endpoint, cloud.image_hash_of(image_uri), cloud.now())
+    resource = str(ResourceName(endpoint, cloud.image_hash_of(image_uri), cloud.now()))
     config = cloud.endpoint_config_request(
         resource, resource, cfg.get("endpoint.instance", instance), cfg.get("endpoint.serverless"),
         cfg.get("endpoint.memory"), cfg.get("endpoint.concurrency"),
@@ -405,7 +373,7 @@ def single_deploy(
 
 
 def variants_deploy(
-    cfg: Config, s: Any, endpoint: str, role: str, instance: str | None
+    cfg: Config, aws: Aws, endpoint: str, role: str, instance: str | None
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     """(models, endpoint config, source) for the [endpoint.variants] tables: one model per variant,
     each from its job or its model's newest completed job."""
@@ -415,15 +383,15 @@ def variants_deploy(
         job = v.job
         if job is None:
             assert v.model is not None  # VariantSpec allows exactly one of the two
-            job = cloud.latest_model_job(s, cfg.get("app_name"), v.model)
-        model_s3, image_uri = cloud.job_source(s, job)
+            job = cloud.latest_model_job(aws, cfg.get("app_name"), v.model)
+        model_s3, image_uri = cloud.job_source(aws, job)
         typer.echo(f"Variant {name}: {job}", err=True)
-        model_name = cloud.variant_model_name(endpoint, name, cloud.image_hash_of(image_uri), now)
+        model_name = str(ResourceName.for_variant(endpoint, name, cloud.image_hash_of(image_uri), now))
         models.append(cloud.model_request(model_name, image_uri, model_s3, role, cfg.get("endpoint.env")))
         variants.append({"name": name, "model": model_name, "weight": v.weight, "count": v.count,
                          "instance": v.instance or cfg.get("endpoint.instance", instance)})  # fmt: skip
         source[name] = {"job": job, "weight": v.weight}
-    config_name = cloud.resource_name(endpoint, cloud.image_hash_of(models[0]["PrimaryContainer"]["Image"]), now)
+    config_name = str(ResourceName(endpoint, cloud.image_hash_of(models[0]["PrimaryContainer"]["Image"]), now))
     return models, cloud.variants_config_request(config_name, variants), source
 
 
@@ -466,21 +434,21 @@ def deploy(
     role = cfg.get("aws.role")
     if not role:
         raise EasySmError("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
-    s = cloud.session(cfg)
+    aws = connect(cfg)
     if variants:
-        models, config, source = variants_deploy(cfg, s, endpoint, role, instance)
+        models, config, source = variants_deploy(cfg, aws, endpoint, role, instance)
     else:
         models, config, source = single_deploy(
-            project, ctx.obj.docker, s, endpoint, role, latest, model, job, tarball, instance, dry_run
+            project, ctx.obj.docker, aws, endpoint, role, latest, model, job, tarball, instance, dry_run
         )
     if dry_run:
-        action = "update" if cloud.find_endpoint(s, endpoint) else "create"
+        action = "update" if cloud.find_endpoint(aws, endpoint) else "create"
         JsonOutput().show({"command": "endpoints deploy", "dry_run": True, "endpoint": endpoint, "action": action,
                            "source": source, **({"models": models} if variants else {"model": models[0]}),
                            "endpoint_config": config})  # fmt: skip
         return
-    cloud.deploy(s, endpoint, models, config)
-    desc = cloud.wait_for_endpoint(s, endpoint, "deploying")
+    cloud.deploy(aws, endpoint, models, config)
+    desc = cloud.wait_for_endpoint(aws, endpoint, "deploying")
     problem = cloud.deploy_outcome(desc, config["EndpointConfigName"])
     if problem:
         raise EasySmError(f"{endpoint} {problem}")
@@ -504,9 +472,9 @@ def traffic(
     weights = cloud.parse_weights(weight_pairs)
     cfg = open_project(ctx).config
     endpoint = endpoint_name(cfg, name)
-    s = cloud.session(cfg)
-    cloud.set_traffic(s, endpoint, weights)
-    desc = cloud.wait_for_endpoint(s, endpoint)
+    aws = connect(cfg)
+    cloud.set_traffic(aws, endpoint, weights)
+    desc = cloud.wait_for_endpoint(aws, endpoint)
     if desc["EndpointStatus"] != "InService":
         raise EasySmError(f"{endpoint} {desc['EndpointStatus']}: {desc.get('FailureReason', 'no reason given')}")
     typer.echo(endpoint)
@@ -524,10 +492,10 @@ def rollback(
     """
     cfg = open_project(ctx).config
     endpoint = endpoint_name(cfg, name)
-    s = cloud.session(cfg)
-    target = cloud.rollback(s, endpoint)
+    aws = connect(cfg)
+    target = cloud.rollback(aws, endpoint)
     typer.echo(f"Rolling back to {target}", err=True)
-    desc = cloud.wait_for_endpoint(s, endpoint)
+    desc = cloud.wait_for_endpoint(aws, endpoint)
     problem = cloud.deploy_outcome(desc, target)
     if problem:
         raise EasySmError(f"{endpoint} {problem}")
@@ -562,7 +530,7 @@ def invoke(
         return
     cfg = open_project(ctx).config
     typer.echo(
-        cloud.invoke_endpoint(cloud.session(cfg), endpoint_name(cfg, name), body, content_type, variant).decode()
+        cloud.invoke_endpoint(connect(cfg), endpoint_name(cfg, name), body, content_type, variant).decode()
     )
 
 
@@ -571,7 +539,7 @@ def list_endpoints(ctx: typer.Context, fmt: FormatOption = Format.table) -> None
     """List endpoints in this account and region, newest first: name, status, created."""
     output = use_format(ctx, fmt)
     cfg = open_project(ctx).config
-    rows = cloud.list_endpoints(cloud.session(cfg))
+    rows = cloud.list_endpoints(connect(cfg))
     output.show(
         [{"name": r["EndpointName"], "status": r["EndpointStatus"], "created": r["CreationTime"]} for r in rows],
         [f"{r['EndpointName']:<40} {r['EndpointStatus']:<14} {r['CreationTime']:%Y-%m-%d %H:%M}" for r in rows],
@@ -587,7 +555,7 @@ def describe(
     """Show an endpoint's status, size, model data and image."""
     output = use_format(ctx, fmt)
     cfg = open_project(ctx).config
-    details = cloud.endpoint_details(cloud.session(cfg), endpoint_name(cfg, name))
+    details = cloud.endpoint_details(connect(cfg), endpoint_name(cfg, name))
     lines = cloud.describe_lines(details)
     width = max(len(label) for label, _ in lines)  # per-variant labels such as 'treatment model data' are long
     output.show(dict(lines), [f"{label:<{width}}  {value}" for label, value in lines])
@@ -604,7 +572,7 @@ def delete(
     """Delete an endpoint. Models and older configs are kept; nothing else is removed."""
     cfg = open_project(ctx).config
     cloud.check_endpoint_name(name)
-    deleted = cloud.delete_endpoint(cloud.session(cfg), name, delete_config)
+    deleted = cloud.delete_endpoint(connect(cfg), name, delete_config)
     for item in deleted:
         typer.echo(f"deleted {item}")
 
@@ -622,7 +590,7 @@ def list_jobs(
     """This app's training and processing jobs, newest first: name, kind, status, created, duration."""
     output = use_format(ctx, fmt)
     cfg = open_project(ctx).config
-    rows = cloud.list_jobs(cloud.session(cfg), cfg.get("app_name"), limit)
+    rows = cloud.list_jobs(connect(cfg), cfg.get("app_name"), limit)
     table = [f"{r['name']:<42} {r['kind']:<6} {r['status']:<11} {r['created']:%Y-%m-%d %H:%M}  {r['duration']}"
              for r in rows]  # fmt: skip
     output.show(rows, [r["name"] for r in rows] if quiet else table)
@@ -632,9 +600,9 @@ def list_jobs(
 def inspect(ctx: typer.Context, name: JobArgument, fmt: FormatOption = Format.table) -> None:
     """Show a job's status, instance, image, data locations, duration and failure reason."""
     output = use_format(ctx, fmt)
-    s = cloud.session(open_project(ctx).config)
-    kind, job = cloud.find_job(s, name)
-    tags = cloud.job_tags(s, job["TrainingJobArn"]) if kind == "training" else {}
+    aws = connect(open_project(ctx).config)
+    kind, job = cloud.find_job(aws, name)
+    tags = cloud.job_tags(aws, job["TrainingJobArn"]) if kind == "training" else {}
     lines = cloud.inspect_lines(kind, job, cloud.now(), tags)
     output.show(dict(lines), [f"{label:<10} {value}" for label, value in lines])
 
@@ -646,13 +614,13 @@ def logs(
     follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep printing new lines until the job ends")] = False,
 ) -> None:
     """Print a job's log lines (stdout), as \\[host] message."""
-    s = cloud.session(open_project(ctx).config)
+    aws = connect(open_project(ctx).config)
     try:
-        kind, _ = cloud.find_job(s, name)
+        kind, _ = cloud.find_job(aws, name)
         if follow:
-            cloud.follow(s, kind, name, show_logs=True, log_out=sys.stdout)
+            cloud.follow(aws, kind, name, show_logs=True, log_out=sys.stdout)
         else:
-            for line in cloud.new_log_lines(s, kind, name, {}):
+            for line in cloud.new_log_lines(aws, kind, name, {}):
                 typer.echo(line)
     except KeyboardInterrupt:
         raise typer.Exit(130) from None
@@ -661,19 +629,19 @@ def logs(
 @jobs.command()
 def cancel(ctx: typer.Context, name: JobArgument) -> None:
     """Stop a running job. Prints the job name."""
-    s = cloud.session(open_project(ctx).config)
-    kind, job = cloud.find_job(s, name)
+    aws = connect(open_project(ctx).config)
+    kind, job = cloud.find_job(aws, name)
     status = job["TrainingJobStatus" if kind == "training" else "ProcessingJobStatus"]
     if status != "InProgress":
         raise EasySmError(f"{name} is {status}; only InProgress jobs can be stopped")
-    cloud.stop_job(s, kind, name)
+    cloud.stop_job(aws, kind, name)
     typer.echo(name)
 
 
 @jobs.command()
 def artifacts(ctx: typer.Context, name: JobArgument) -> None:
     """Print the S3 path of a training job's model.tar.gz."""
-    kind, job = cloud.find_job(cloud.session(open_project(ctx).config), name)
+    kind, job = cloud.find_job(connect(open_project(ctx).config), name)
     # SageMaker records a model path even for failed jobs, so the status decides, as for deploy.
     if kind != "training" or job["TrainingJobStatus"] != "Completed":
         raise EasySmError(f"{name} has no usable model: only completed training jobs do")
@@ -694,12 +662,13 @@ def upload_data(
     folder = project.folder(local_dir)
     if not folder.is_dir():
         raise EasySmError(f"{folder} not found")
-    target = s3_path or cfg.get("train.input") or s3_default(cfg, "data")
-    plan = cloud.upload_plan(folder, target)
+    aws = connect(cfg)
+    target = S3Path(s3_path or cfg.get("train.input") or s3_default(aws, cfg, "data"))
+    plan = target.upload_plan(folder)
     if not plan:
         raise EasySmError(f"{folder} has no files to upload")
-    cloud.upload(cloud.session(cfg), plan)
-    typer.echo(target)
+    target.upload(aws, plan)
+    typer.echo(target.uri)
 
 
 DOCKERFILE_HEADER = """\

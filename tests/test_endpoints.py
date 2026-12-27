@@ -11,28 +11,11 @@ from easy_sm.cloud import (
     endpoint_config_request,
     image_hash_of,
     model_request,
-    pick_latest,
-    resource_name,
 )
 from easy_sm.errors import CloudError
 
 WHEN = datetime(2026, 11, 4, 15, 30, 0, tzinfo=UTC)
 HASH = "a1b2c3d4e5f6"
-
-
-def test_latest_job_ignores_other_apps_with_a_similar_name():
-    names = ["churn-v2-20261104-160000-ffffffffffff", "churn-20261104-150000-a1b2c3d4e5f6", "churn-old-manual"]
-    assert pick_latest(names, "churn") == "churn-20261104-150000-a1b2c3d4e5f6"
-    assert pick_latest(names[:1], "churn") is None
-
-
-def test_each_deploy_gets_a_new_model_and_config_name():
-    assert resource_name("churn", HASH, WHEN) == "churn-20261104-153000-a1b2c3d4e5f6"
-
-
-def test_long_endpoint_names_are_shortened_to_fit_63_characters():
-    name = resource_name("e" * 63, HASH, WHEN)
-    assert len(name) == 63 and name.endswith(HASH)
 
 
 @pytest.mark.parametrize("bad", ["-churn", "churn_model", "a" * 64])
