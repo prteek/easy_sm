@@ -7,28 +7,54 @@ renamed or added shows up. If an expected value here has to change, users will s
 import json
 from datetime import UTC, datetime
 
+import boto3
 import pytest
 from typer.testing import CliRunner
 
 from easy_sm.__main__ import app
-from easy_sm.aws import ResourceName
-from easy_sm.cloud import (
-    endpoint_config_request,
-    model_request,
-    traffic_request,
-    variants_config_request,
-)
+from easy_sm.aws import Aws, ResourceName
+from easy_sm.deployment import (
+    Deployment,
+    Hosting,
+    InstanceHosting,
+    ResolvedModel,
+    ServerlessHosting,
+    SingleModelDeployment,
+    Variant,
+    VariantsDeployment,
+)  # fmt: skip
+from easy_sm.endpoints import Endpoint
 from easy_sm.image import Image
 from easy_sm.jobs import ProcessingSpec, TrainingSpec
 
 runner = CliRunner()
+AWS = Aws(boto3.Session(region_name="eu-west-1"), account="123")  # never called here
 WHEN = datetime(2026, 11, 4, 15, 30, 0, tzinfo=UTC)
+HASH = "a1b2c3d4e5f6"
+NAME = f"churn-20261104-153000-{HASH}"  # of the model and config of a deploy at WHEN
 # No credentials, no role, and nothing read from this machine's AWS config.
 NO_AWS = {
     "AWS_PROFILE": None, "AWS_ACCESS_KEY_ID": None, "AWS_SECRET_ACCESS_KEY": None, "AWS_SESSION_TOKEN": None,
     "AWS_CONFIG_FILE": "/dev/null", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null",
     "AWS_EC2_METADATA_DISABLED": "true", "AWS_REGION": "eu-west-1", "SAGEMAKER_ROLE": None,
 }  # fmt: skip
+
+
+def model(data: str = "s3://b/model.tar.gz", image: str = f"acct.dkr.ecr/churn:{HASH}") -> ResolvedModel:
+    return ResolvedModel(data=data, image_uri=image, source={})
+
+
+def single(hosting: Hosting | None = None, env: dict[str, str] | None = None) -> Deployment:
+    hosting = hosting or InstanceHosting("ml.m5.large")
+    return SingleModelDeployment(endpoint="churn", role="role", env=env or {}, when=WHEN, model=model(), hosting=hosting)
+
+
+def several(*variants: Variant) -> Deployment:
+    return VariantsDeployment(endpoint="churn", role="role", env={}, when=WHEN, variants=variants)
+
+
+def variant(name: str, weight: float, count: int = 1) -> Variant:
+    return Variant(name, model(), InstanceHosting("ml.m5.large", count), weight)
 
 
 @pytest.fixture
@@ -93,27 +119,28 @@ def test_whole_processing_request():
 
 
 def test_whole_model_request():
-    assert model_request("m", "img", "s3://b/model.tar.gz", "role", {"A": "1"}) == {
-        "ModelName": "m",
+    assert single(env={"A": "1"}).model_requests() == [{
+        "ModelName": NAME,
         "ExecutionRoleArn": "role",
-        "PrimaryContainer": {"Image": "img", "ModelDataUrl": "s3://b/model.tar.gz", "Environment": {"A": "1"}},
-    }
+        "PrimaryContainer": {"Image": f"acct.dkr.ecr/churn:{HASH}", "ModelDataUrl": "s3://b/model.tar.gz",
+                             "Environment": {"A": "1"}},
+    }]  # fmt: skip
 
 
 def test_single_model_config_has_no_weight():
-    assert endpoint_config_request("c", "m", "ml.m5.large", False, 2048, 5) == {
-        "EndpointConfigName": "c",
+    assert single().config_request() == {
+        "EndpointConfigName": NAME,
         "ProductionVariants": [{
-            "VariantName": "AllTraffic", "ModelName": "m", "InstanceType": "ml.m5.large", "InitialInstanceCount": 1,
+            "VariantName": "AllTraffic", "ModelName": NAME, "InstanceType": "ml.m5.large", "InitialInstanceCount": 1,
         }],
     }  # fmt: skip
 
 
 def test_whole_serverless_config():
-    assert endpoint_config_request("c", "m", "ml.m5.large", True, 2048, 5) == {
-        "EndpointConfigName": "c",
+    assert single(ServerlessHosting(memory=2048, concurrency=5)).config_request() == {
+        "EndpointConfigName": NAME,
         "ProductionVariants": [{
-            "VariantName": "AllTraffic", "ModelName": "m",
+            "VariantName": "AllTraffic", "ModelName": NAME,
             "ServerlessConfig": {"MemorySizeInMB": 2048, "MaxConcurrency": 5},
         }],
     }  # fmt: skip
@@ -121,18 +148,17 @@ def test_whole_serverless_config():
 
 def test_a_single_variant_keeps_its_own_name_and_weight():
     """--variants with one table is not the same request as a single-model deploy."""
-    variant = {"name": "control", "model": "m", "instance": "ml.m5.large", "count": 2, "weight": 80}
-    assert variants_config_request("c", [variant]) == {
-        "EndpointConfigName": "c",
+    assert several(variant("control", 80, count=2)).config_request() == {
+        "EndpointConfigName": NAME,
         "ProductionVariants": [{
-            "VariantName": "control", "ModelName": "m", "InstanceType": "ml.m5.large",
-            "InitialInstanceCount": 2, "InitialVariantWeight": 80.0,
+            "VariantName": "control", "ModelName": f"churn-control-20261104-153000-{HASH}",
+            "InstanceType": "ml.m5.large", "InitialInstanceCount": 2, "InitialVariantWeight": 80.0,
         }],
     }  # fmt: skip
 
 
 def test_whole_traffic_request():
-    assert traffic_request("e", {"control": 80.0, "treatment": 20.0}, {"control": 50}) == {
+    assert Endpoint(AWS, "e").traffic_request({"control": 80.0, "treatment": 20.0}, {"control": 50}) == {
         "EndpointName": "e",
         "DesiredWeightsAndCapacities": [{"VariantName": "control", "DesiredWeight": 50.0}],
     }
@@ -198,6 +224,8 @@ def test_whole_run_local_command(project):
         (["data", "upload", "nowhere"], 1, "nowhere not found"),
         (["endpoints", "deploy", "--latest"], 1, "No IAM role"),
         (["endpoints", "describe", "bad_name"], 1, "Invalid endpoint name"),
+        # an unset shell variable must never delete the default endpoint
+        (["endpoints", "delete", ""], 1, "Invalid endpoint name ''"),
         (["endpoints", "invoke", "-d", "@nofile.json"], 1, "nofile.json"),
         (["endpoints", "invoke", "--local", "--port", "1", "-d", "{}"], 1, "Nothing answering on port 1"),
         (["--config", "no.toml", "build"], 1, "no.toml not found"),

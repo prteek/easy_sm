@@ -92,9 +92,11 @@ def test_an_error_in_a_nested_command_becomes_a_message_and_its_exit_code():
     assert (result.exit_code, result.stdout, result.stderr) == (2, "", "choose one\n")
 
 
-def test_an_unexpected_error_is_not_hidden():
-    result = runner.invoke(app_raising(KeyError("bug")), ["group", "first"])
-    assert isinstance(result.exception, KeyError)
+@pytest.mark.parametrize("bug", [KeyError("bug"), ValueError("bug")])
+def test_an_unexpected_error_is_not_hidden(bug):
+    """Only our own errors are messages. InvalidValue is one, a plain ValueError is a bug in easy_sm."""
+    result = runner.invoke(app_raising(bug), ["group", "first"])
+    assert result.exception is bug
 
 
 def test_json_errors_do_not_leak_into_the_next_command(tmp_path, monkeypatch):

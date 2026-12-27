@@ -9,9 +9,9 @@ from typer.testing import CliRunner
 from easy_sm.__main__ import app
 from easy_sm.config import Config
 from easy_sm.containers import Container, RunContainer, ServeContainer, TrainContainer
-from easy_sm.errors import InvalidValue
+from easy_sm.endpoints import LocalEndpoint, PredictionTarget
+from easy_sm.errors import InvalidValue, UsageError
 from easy_sm.jobs import ProcessingSpec
-from easy_sm.local import request_body
 from easy_sm.project import Project
 
 DATA, MODEL, OUTPUT = Path("/p/data"), Path("/p/.easy_sm/model"), Path("/p/.easy_sm/output")
@@ -105,8 +105,13 @@ def test_serve_env_goes_to_the_container():
 
 def test_request_body_from_text_or_file(tmp_path):
     (tmp_path / "x.json").write_text('{"inputs": [[1]]}')
-    assert request_body('{"a": 1}') == b'{"a": 1}'
-    assert request_body(f"@{tmp_path / 'x.json'}") == b'{"inputs": [[1]]}'
+    assert PredictionTarget.read_body('{"a": 1}') == b'{"a": 1}'
+    assert PredictionTarget.read_body(f"@{tmp_path / 'x.json'}") == b'{"inputs": [[1]]}'
+
+
+def test_a_local_endpoint_has_no_variants_to_choose_from():
+    with pytest.raises(UsageError, match="--variant applies to SageMaker endpoints only"):
+        LocalEndpoint(8080).invoke(b"{}", "application/json", variant="control")
 
 
 # --- local folder and CLI ---

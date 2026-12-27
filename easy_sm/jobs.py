@@ -212,6 +212,10 @@ class TrainingJob(Job):
             return super().model_data  # raises
         return self.description["ModelArtifacts"]["S3ModelArtifacts"]
 
+    @property
+    def image_uri(self) -> str:
+        return self.description["AlgorithmSpecification"]["TrainingImage"]
+
     def tags(self) -> dict[str, str]:
         arn = self.description["TrainingJobArn"]
         tags = self._aws.client("sagemaker").list_tags(ResourceArn=arn, MaxResults=50)["Tags"]
@@ -221,7 +225,7 @@ class TrainingJob(Job):
         job, resources = self.description, self.description["ResourceConfig"]
         return [
             ("instance", f"{resources['InstanceType']} × {resources['InstanceCount']}"),
-            ("image", job["AlgorithmSpecification"]["TrainingImage"]),
+            ("image", self.image_uri),
             ("env", self._env_names()),
             ("input", job["InputDataConfig"][0]["DataSource"]["S3DataSource"]["S3Uri"]),
             ("model", job.get("ModelArtifacts", {}).get("S3ModelArtifacts", "-")),

@@ -8,11 +8,12 @@ from typing import Annotated, Any
 
 import typer
 
-from easy_sm import cloud, local
-from easy_sm.aws import Aws, ResourceName, S3Path
+from easy_sm.aws import Aws, S3Path
 from easy_sm.config import CONFIG_FILE, SETTINGS, Config
 from easy_sm.containers import Container, RunContainer, ServeContainer, TrainContainer
+from easy_sm.deployment import DeploymentPlanner, ModelSource, VariantsDeployment
 from easy_sm.docker import Docker
+from easy_sm.endpoints import Endpoint, LocalEndpoint, PredictionTarget
 from easy_sm.errors import EasySmError, ImageError, StillRunning, UsageError
 from easy_sm.handler import HANDLED, ErrorHandlingGroup, Run
 from easy_sm.image import Image
@@ -340,61 +341,9 @@ def serve(
         pass  # Ctrl-C also reaches docker, which stops the container
 
 
-def endpoint_name(cfg: Config, name: str | None) -> str:
+def endpoint_of(cfg: Config, name: str | None, aws: Aws) -> Endpoint:
     """NAME argument → [endpoint] name → app_name."""
-    chosen = name or cfg.get("endpoint.name") or cfg.get("app_name")
-    cloud.check_endpoint_name(chosen)
-    return chosen
-
-
-def single_deploy(
-    project: Project, docker: Docker, aws: Aws, endpoint: str, role: str, latest: bool, model: str | None, job: str | None,
-    tarball: str | None, instance: str | None, dry_run: bool,
-) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    """(models, endpoint config, source) for one model: a job, the newest job, or an S3 tarball."""
-    cfg = project.config
-    if tarball:
-        S3Path(tarball).require_data(aws, "Check the path; easy_sm jobs artifacts JOB prints a job's model")
-        image = ImagePublisher.choose(dry_run, project, docker).publish(aws)
-        image_uri, source = image.uri, {"tarball": tarball, **({"image": image.plan} if dry_run else {})}
-        model_s3 = tarball
-    else:
-        if job:
-            source_job = job
-        else:
-            source_job = JobRepository(aws, cfg.get("app_name")).latest_trained(model)
-        model_s3, image_uri = cloud.job_source(aws, source_job)
-        source = {"job": source_job}
-        typer.echo(f"Deploying {source_job}", err=True)
-    resource = str(ResourceName(endpoint, cloud.image_hash_of(image_uri), cloud.now()))
-    config = cloud.endpoint_config_request(
-        resource, resource, cfg.get("endpoint.instance", instance), cfg.get("endpoint.serverless"),
-        cfg.get("endpoint.memory"), cfg.get("endpoint.concurrency"),
-    )  # fmt: skip
-    return [cloud.model_request(resource, image_uri, model_s3, role, cfg.get("endpoint.env"))], config, source
-
-
-def variants_deploy(
-    cfg: Config, aws: Aws, endpoint: str, role: str, instance: str | None
-) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    """(models, endpoint config, source) for the [endpoint.variants] tables: one model per variant,
-    each from its job or its model's newest completed job."""
-    now = cloud.now()
-    models, variants, source = [], [], {}
-    for name, v in cfg.variants.items():
-        job = v.job
-        if job is None:
-            assert v.model is not None  # VariantSpec allows exactly one of the two
-            job = JobRepository(aws, cfg.get("app_name")).latest_trained(v.model)
-        model_s3, image_uri = cloud.job_source(aws, job)
-        typer.echo(f"Variant {name}: {job}", err=True)
-        model_name = str(ResourceName.for_variant(endpoint, name, cloud.image_hash_of(image_uri), now))
-        models.append(cloud.model_request(model_name, image_uri, model_s3, role, cfg.get("endpoint.env")))
-        variants.append({"name": name, "model": model_name, "weight": v.weight, "count": v.count,
-                         "instance": v.instance or cfg.get("endpoint.instance", instance)})  # fmt: skip
-        source[name] = {"job": job, "weight": v.weight}
-    config_name = str(ResourceName(endpoint, cloud.image_hash_of(models[0]["PrimaryContainer"]["Image"]), now))
-    return models, cloud.variants_config_request(config_name, variants), source
+    return Endpoint(aws, name or cfg.get("endpoint.name") or cfg.get("app_name"))
 
 
 @endpoints.command()
@@ -420,39 +369,25 @@ def deploy(
 
     Prints the endpoint name once it is in service on the new config; exits 1 if it fails or rolls back.
     """
-    if sum([latest, model is not None, job is not None, tarball is not None, variants]) != 1:
-        raise UsageError("Choose exactly one of --latest, --model NAME, --job JOB, --tarball S3 or --variants")
-    if model is not None and model.startswith("s3://"):
-        raise EasySmError(f"--model takes a model name from easy_sm.toml since 3.0; for an S3 file use: --tarball {model}")
+    source = ModelSource.from_options(latest, model, job, tarball, variants)
     project = open_project(ctx)
     cfg = project.config
     project.for_model(model)  # only checks the name
-    if variants and not cfg.variants:
-        raise EasySmError(f"No variants in {cfg.path.name}. Add one table per variant, e.g.\n"
-                          '[endpoint.variants.control]\nmodel = "baseline"\nweight = 80')  # fmt: skip
-    if variants and cfg.get("endpoint.serverless"):
-        raise EasySmError("--variants needs instances: set endpoint.serverless = false (serverless endpoints take one model)")
-    endpoint = endpoint_name(cfg, name)
-    role = required_role(cfg)
-    aws = connect(cfg)
     if variants:
-        models, config, source = variants_deploy(cfg, aws, endpoint, role, instance)
-    else:
-        models, config, source = single_deploy(
-            project, ctx.obj.docker, aws, endpoint, role, latest, model, job, tarball, instance, dry_run
-        )
+        VariantsDeployment.check_config(cfg)
+    aws = connect(cfg)
+    endpoint = endpoint_of(cfg, name, aws)
+    publisher = ImagePublisher.choose(dry_run, project, ctx.obj.docker)
+    planner = DeploymentPlanner(aws, project, publisher, endpoint.name, required_role(cfg))
+    deployment = planner.single(source, instance) if source else planner.variants(instance)
     if dry_run:
-        action = "update" if cloud.find_endpoint(aws, endpoint) else "create"
-        JsonOutput().show({"command": "endpoints deploy", "dry_run": True, "endpoint": endpoint, "action": action,
-                           "source": source, **({"models": models} if variants else {"model": models[0]}),
-                           "endpoint_config": config})  # fmt: skip
+        action = "update" if endpoint.find() else "create"
+        JsonOutput().show({"command": "endpoints deploy", "dry_run": True, "endpoint": endpoint.name,
+                           "action": action, **deployment.plan()})  # fmt: skip
         return
-    cloud.deploy(aws, endpoint, models, config)
-    desc = cloud.wait_for_endpoint(aws, endpoint, "deploying")
-    problem = cloud.deploy_outcome(desc, config["EndpointConfigName"])
-    if problem:
-        raise EasySmError(f"{endpoint} {problem}")
-    typer.echo(endpoint)
+    endpoint.deploy(deployment)
+    endpoint.wait_until_serving(deployment.config_name, doing="deploying")
+    typer.echo(endpoint.name)
 
 
 @endpoints.command()
@@ -469,15 +404,12 @@ def traffic(
     """
     if not weight_pairs:
         raise UsageError("Give at least one --weight NAME=NUMBER, e.g. --weight control=50 --weight treatment=50")
-    weights = cloud.parse_weights(weight_pairs)
+    weights = Endpoint.parse_weights(weight_pairs)
     cfg = open_project(ctx).config
-    endpoint = endpoint_name(cfg, name)
-    aws = connect(cfg)
-    cloud.set_traffic(aws, endpoint, weights)
-    desc = cloud.wait_for_endpoint(aws, endpoint)
-    if desc["EndpointStatus"] != "InService":
-        raise EasySmError(f"{endpoint} {desc['EndpointStatus']}: {desc.get('FailureReason', 'no reason given')}")
-    typer.echo(endpoint)
+    endpoint = endpoint_of(cfg, name, connect(cfg))
+    endpoint.set_traffic(weights)
+    endpoint.wait_until_serving()
+    typer.echo(endpoint.name)
 
 
 @endpoints.command()
@@ -491,15 +423,11 @@ def rollback(
     Prints the endpoint name once it is in service on that config.
     """
     cfg = open_project(ctx).config
-    endpoint = endpoint_name(cfg, name)
-    aws = connect(cfg)
-    target = cloud.rollback(aws, endpoint)
+    endpoint = endpoint_of(cfg, name, connect(cfg))
+    target = endpoint.rollback()
     typer.echo(f"Rolling back to {target}", err=True)
-    desc = cloud.wait_for_endpoint(aws, endpoint)
-    problem = cloud.deploy_outcome(desc, target)
-    if problem:
-        raise EasySmError(f"{endpoint} {problem}")
-    typer.echo(endpoint)
+    endpoint.wait_until_serving(target)
+    typer.echo(endpoint.name)
 
 
 @endpoints.command()
@@ -519,19 +447,14 @@ def invoke(
     ] = None,
 ) -> None:
     """Send one prediction request and print the response."""
-    body = local.request_body(data)
+    body = PredictionTarget.read_body(data)
+    target: PredictionTarget
     if is_local:
-        if variant:
-            raise UsageError("--variant applies to SageMaker endpoints only: a local endpoint serves one model")
-        status, response = local.invoke(port, body, content_type)
-        if status != 200:
-            raise EasySmError(f"HTTP {status}: {response.decode()}")
-        typer.echo(response.decode())
-        return
-    cfg = open_project(ctx).config
-    typer.echo(
-        cloud.invoke_endpoint(connect(cfg), endpoint_name(cfg, name), body, content_type, variant).decode()
-    )
+        target = LocalEndpoint(port)
+    else:
+        cfg = open_project(ctx).config
+        target = endpoint_of(cfg, name, connect(cfg))
+    typer.echo(target.invoke(body, content_type, variant).decode())
 
 
 @endpoints.command("ls")
@@ -539,7 +462,7 @@ def list_endpoints(ctx: typer.Context, fmt: FormatOption = Format.table) -> None
     """List endpoints in this account and region, newest first: name, status, created."""
     output = use_format(ctx, fmt)
     cfg = open_project(ctx).config
-    rows = cloud.list_endpoints(connect(cfg))
+    rows = Endpoint.summaries(connect(cfg))
     output.show(
         [{"name": r["EndpointName"], "status": r["EndpointStatus"], "created": r["CreationTime"]} for r in rows],
         [f"{r['EndpointName']:<40} {r['EndpointStatus']:<14} {r['CreationTime']:%Y-%m-%d %H:%M}" for r in rows],
@@ -555,8 +478,7 @@ def describe(
     """Show an endpoint's status, size, model data and image."""
     output = use_format(ctx, fmt)
     cfg = open_project(ctx).config
-    details = cloud.endpoint_details(connect(cfg), endpoint_name(cfg, name))
-    lines = cloud.describe_lines(details)
+    lines = endpoint_of(cfg, name, connect(cfg)).details().lines()
     width = max(len(label) for label, _ in lines)  # per-variant labels such as 'treatment model data' are long
     output.show(dict(lines), [f"{label:<{width}}  {value}" for label, value in lines])
 
@@ -571,8 +493,8 @@ def delete(
 ) -> None:
     """Delete an endpoint. Models and older configs are kept; nothing else is removed."""
     cfg = open_project(ctx).config
-    cloud.check_endpoint_name(name)
-    deleted = cloud.delete_endpoint(connect(cfg), name, delete_config)
+    # Not endpoint_of(): an empty name must be an error here, not the default endpoint.
+    deleted = Endpoint(connect(cfg), name).delete(delete_config)
     for item in deleted:
         typer.echo(f"deleted {item}")
 

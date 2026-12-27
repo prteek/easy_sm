@@ -14,7 +14,7 @@ from easy_sm.errors import EasySmError
 from easy_sm.output import Output, TableOutput
 
 # Errors that end a command with a message. Anything else is a bug and keeps its traceback.
-HANDLED = (EasySmError, ValueError, ClientError, BotoCoreError)
+HANDLED = (EasySmError, ClientError, BotoCoreError)
 
 
 @dataclass
