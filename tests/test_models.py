@@ -5,18 +5,15 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
+import boto3
 import pytest
 from typer.testing import CliRunner
 
 from easy_sm.__main__ import app
-from easy_sm.cloud import (
-    inspect_lines,
-    latest_model_search,
-    training_job_request,
-    training_tags,
-)
+from easy_sm.aws import Aws
 from easy_sm.config import MODEL_ENV, Config, ModelSpec
 from easy_sm.errors import ConfigError
+from easy_sm.jobs import JobRepository, TrainingJob, TrainingSpec
 from easy_sm.project import Project
 
 runner = CliRunner()
@@ -139,21 +136,20 @@ def test_unknown_model_name_when_there_are_no_models_says_how_to_add_one():
 
 
 def test_training_request_has_tags_only_when_given():
-    args = ("job", "img", "role", "ml.m5.large", 1, "s3://b/in", "s3://b/out", 3600)
-    assert "Tags" not in training_job_request(*args)
-    assert "Tags" not in training_job_request(*args, tags={})
-    assert training_job_request(*args, tags={"easy_sm:model": "lightgbm"})["Tags"] == [
+    spec = {"instance": "ml.m5.large", "count": 1, "input": "s3://b/in", "output": "s3://b/out", "timeout": 3600}
+    assert "Tags" not in TrainingSpec(**spec).request("job", "img", "role")
+    assert TrainingSpec(**spec, tags={"easy_sm:model": "lightgbm"}).request("job", "img", "role")["Tags"] == [
         {"Key": "easy_sm:model", "Value": "lightgbm"}
     ]
 
 
 def test_tags_record_model_name_and_git_commit():
-    assert training_tags("lightgbm", "abc123") == {"easy_sm:model": "lightgbm", "easy_sm:git-commit": "abc123"}
+    assert TrainingSpec.lineage_tags("lightgbm", "abc123") == {"easy_sm:model": "lightgbm", "easy_sm:git-commit": "abc123"}
 
 
 def test_tags_leave_out_what_is_not_known():
-    assert training_tags(None, "abc123") == {"easy_sm:git-commit": "abc123"}
-    assert training_tags(None, None) == {}
+    assert TrainingSpec.lineage_tags(None, "abc123") == {"easy_sm:git-commit": "abc123"}
+    assert TrainingSpec.lineage_tags(None, None) == {}
 
 
 def git(folder: Path, *args: str) -> str:
@@ -216,23 +212,24 @@ def test_git_commit_is_none_outside_a_git_repo(tmp_path):
 
 
 def training_job():
-    return {
+    aws = Aws(boto3.Session(region_name="eu-west-1"), account="123")
+    return TrainingJob(aws, "j", {
         "TrainingJobName": "j", "TrainingJobStatus": "Completed", "CreationTime": T0, "TrainingEndTime": T0,
         "ResourceConfig": {"InstanceType": "ml.m5.large", "InstanceCount": 1},
         "AlgorithmSpecification": {"TrainingImage": "img"},
         "InputDataConfig": [{"DataSource": {"S3DataSource": {"S3Uri": "s3://b/in"}}}],
-    }  # fmt: skip
+    })  # fmt: skip
 
 
 def test_inspect_shows_model_name_and_commit_from_tags():
     tags = {"easy_sm:model": "lightgbm", "easy_sm:git-commit": "abc123-dirty"}
-    lines = dict(inspect_lines("training", training_job(), T0, tags))
+    lines = dict(training_job().inspect_lines(T0, tags))
     assert lines["model name"] == "lightgbm"
     assert lines["commit"] == "abc123-dirty"
 
 
 def test_inspect_shows_dash_when_a_job_has_no_easy_sm_tags():
-    lines = dict(inspect_lines("training", training_job(), T0))
+    lines = dict(training_job().inspect_lines(T0))
     assert lines["model name"] == "-"
     assert lines["commit"] == "-"
 
@@ -276,7 +273,7 @@ def test_serve_local_with_model_fails_when_that_model_was_never_trained(project)
 
 
 def test_latest_model_search_filters_on_model_tag_and_completed():
-    request = latest_model_search("lightgbm")
+    request = JobRepository.search_request("lightgbm")
     filters = {f["Name"]: (f["Operator"], f["Value"]) for f in request["SearchExpression"]["Filters"]}
     assert request["Resource"] == "TrainingJob"
     assert filters["Tags.easy_sm:model"] == ("Equals", "lightgbm")

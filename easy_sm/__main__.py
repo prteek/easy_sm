@@ -1,7 +1,7 @@
 """The easy_sm command line."""
 
 import sys
-from collections.abc import Callable
+from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
 from typing import Annotated, Any
@@ -16,6 +16,14 @@ from easy_sm.docker import Docker
 from easy_sm.errors import EasySmError, ImageError, StillRunning, UsageError
 from easy_sm.handler import HANDLED, ErrorHandlingGroup, Run
 from easy_sm.image import Image
+from easy_sm.jobs import (
+    Job,
+    JobLauncher,
+    JobRepository,
+    JobSpec,
+    ProcessingSpec,
+    TrainingSpec,
+)
 from easy_sm.output import Format, JsonOutput, Output
 from easy_sm.project import Project
 from easy_sm.publishing import EcrPublisher, ImagePublisher
@@ -141,40 +149,36 @@ def reject_cloud_options(**options: object) -> None:
         raise UsageError(f"{', '.join(given)} only apply to SageMaker jobs, not --local")
 
 
-def run_cloud_job(
-    project: Project,
-    docker: Docker,
-    aws: Aws,
-    kind: str,
-    make_request: Callable[[str, str, str], dict[str, Any]],
-    no_wait: bool,
-    quiet: bool,
-    dry_run: bool = False,
-) -> None:
-    """Build and push the image, start the job, print its name, then follow it to the end."""
-    role = project.config.get("aws.role")
+def required_role(cfg: Config) -> str:
+    role = cfg.get("aws.role")
     if not role:
         raise EasySmError("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
-    image = ImagePublisher.choose(dry_run, project, docker).publish(aws)
-    name = str(ResourceName.for_job(image.tag, cloud.now()))
-    request = make_request(name, image.uri, role)
+    return role
+
+
+def launch(
+    spec: JobSpec, project: Project, docker: Docker, aws: Aws, no_wait: bool, quiet: bool, dry_run: bool
+) -> None:
+    """Start the job, print its name, then follow it to the end; with --dry-run, print what would be sent."""
+    role = required_role(project.config)
+    launcher = JobLauncher(aws, ImagePublisher.choose(dry_run, project, docker), role)
+    prepared = launcher.prepare(spec)
     if dry_run:
-        JsonOutput().show({"command": "train" if kind == "training" else "run", "dry_run": True,
-                           "image": image.plan, "request": request})  # fmt: skip
+        JsonOutput().show({"command": spec.job_class.kind, "dry_run": True,
+                           "image": prepared.image.plan, "request": prepared.request})  # fmt: skip
         return
-    cloud.start(aws, kind, request)
-    typer.echo(name)  # stdout: just the job name, so $(easy_sm train) works
+    job = launcher.start(prepared)
+    typer.echo(job.name)  # stdout: just the job name, so $(easy_sm train) works
     if no_wait:
         return
     try:
-        job = cloud.follow(aws, kind, name, show_logs=not quiet)
+        job.follow(show_logs=not quiet)
     except KeyboardInterrupt:
         raise StillRunning(
-            f"Stopped following {name}; the job is still running.\n"
-            f"Follow it again: easy_sm jobs logs {name} -f\nStop it: easy_sm jobs cancel {name}"
+            f"Stopped following {job.name}; the job is still running.\n"
+            f"Follow it again: easy_sm jobs logs {job.name} -f\nStop it: easy_sm jobs cancel {job.name}"
         ) from None
-    if job["status"] != "Completed":
-        raise EasySmError(f"{name} {job['status']}: {job['reason']}")
+    job.require_completed()
 
 
 def s3_default(aws: Aws, cfg: Config, folder: str, create: bool = True) -> str:
@@ -239,16 +243,16 @@ def train(
     input_s3 = cfg.get("train.input", input_path) or s3_default(aws, cfg, "data", create=not dry_run)
     output_s3 = cfg.get("train.output", output) or s3_default(aws, cfg, "models", create=not dry_run)
     S3Path(input_s3).require_data(aws, f"Upload it first: easy_sm data upload data {input_s3}")
-    seconds = cloud.parse_timeout(cfg.get("train.timeout", timeout))
-    tags = cloud.training_tags(model, project.git_commit())
-
-    def request(name: str, uri: str, role: str) -> dict[str, Any]:
-        return cloud.training_job_request(
-            name, uri, role, cfg.get("train.instance", instance), cfg.get("train.count", count),
-            input_s3, output_s3, seconds, cfg.get("train.env"), tags,
-        )  # fmt: skip
-
-    run_cloud_job(project, docker, aws, "training", request, no_wait, quiet, dry_run)
+    spec = TrainingSpec(
+        instance=cfg.get("train.instance", instance),
+        count=cfg.get("train.count", count),
+        input=input_s3,
+        output=output_s3,
+        timeout=JobSpec.parse_timeout(cfg.get("train.timeout", timeout)),
+        env=cfg.get("train.env") or {},
+        tags=TrainingSpec.lineage_tags(model, project.git_commit()),
+    )
+    launch(spec, project, docker, aws, no_wait, quiet, dry_run)
 
 
 @app.command(context_settings={"allow_interspersed_args": False})
@@ -274,7 +278,7 @@ def run(
     project, docker = open_project(ctx), ctx.obj.docker
     cfg = project.config
     project.check_script(command)
-    env_vars = {**(cfg.get("run.env") or {}), **local.parse_env(env_pairs or [])}
+    env_vars = {**(cfg.get("run.env") or {}), **ProcessingSpec.parse_env(env_pairs or [])}
 
     if is_local:
         reject_cloud_options(instance=instance, timeout=timeout, no_wait=no_wait, quiet=quiet)
@@ -295,15 +299,15 @@ def run(
         run_or_exit(container, docker)
         return
 
-    seconds = cloud.parse_timeout(cfg.get("run.timeout", timeout))
-
-    def request(name: str, uri: str, role: str) -> dict[str, Any]:
-        return cloud.processing_job_request(
-            name, uri, role, cfg.get("run.instance", instance), command, env_vars,
-            cfg.get("run.input"), cfg.get("run.output"), seconds,
-        )  # fmt: skip
-
-    run_cloud_job(project, docker, connect(cfg), "processing", request, no_wait, quiet, dry_run)
+    spec = ProcessingSpec(
+        instance=cfg.get("run.instance", instance),
+        program=command,
+        input=cfg.get("run.input"),
+        output=cfg.get("run.output"),
+        timeout=JobSpec.parse_timeout(cfg.get("run.timeout", timeout)),
+        env=env_vars,
+    )
+    launch(spec, project, docker, connect(cfg), no_wait, quiet, dry_run)
 
 
 @endpoints.command()
@@ -357,10 +361,8 @@ def single_deploy(
     else:
         if job:
             source_job = job
-        elif model:
-            source_job = cloud.latest_model_job(aws, cfg.get("app_name"), model)
         else:
-            source_job = cloud.latest_job(aws, cfg.get("app_name"))
+            source_job = JobRepository(aws, cfg.get("app_name")).latest_trained(model)
         model_s3, image_uri = cloud.job_source(aws, source_job)
         source = {"job": source_job}
         typer.echo(f"Deploying {source_job}", err=True)
@@ -383,7 +385,7 @@ def variants_deploy(
         job = v.job
         if job is None:
             assert v.model is not None  # VariantSpec allows exactly one of the two
-            job = cloud.latest_model_job(aws, cfg.get("app_name"), v.model)
+            job = JobRepository(aws, cfg.get("app_name")).latest_trained(v.model)
         model_s3, image_uri = cloud.job_source(aws, job)
         typer.echo(f"Variant {name}: {job}", err=True)
         model_name = str(ResourceName.for_variant(endpoint, name, cloud.image_hash_of(image_uri), now))
@@ -431,9 +433,7 @@ def deploy(
     if variants and cfg.get("endpoint.serverless"):
         raise EasySmError("--variants needs instances: set endpoint.serverless = false (serverless endpoints take one model)")
     endpoint = endpoint_name(cfg, name)
-    role = cfg.get("aws.role")
-    if not role:
-        raise EasySmError("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
+    role = required_role(cfg)
     aws = connect(cfg)
     if variants:
         models, config, source = variants_deploy(cfg, aws, endpoint, role, instance)
@@ -580,6 +580,11 @@ def delete(
 JobArgument = Annotated[str, typer.Argument(help="Job name, e.g. from 'easy_sm jobs ls -q'")]
 
 
+def find_job(ctx: typer.Context, name: str) -> Job:
+    cfg = open_project(ctx).config
+    return JobRepository(connect(cfg), cfg.get("app_name")).find(name)
+
+
 @jobs.command("ls")
 def list_jobs(
     ctx: typer.Context,
@@ -590,7 +595,8 @@ def list_jobs(
     """This app's training and processing jobs, newest first: name, kind, status, created, duration."""
     output = use_format(ctx, fmt)
     cfg = open_project(ctx).config
-    rows = cloud.list_jobs(connect(cfg), cfg.get("app_name"), limit)
+    now = datetime.now(UTC)
+    rows = [job.row(now) for job in JobRepository(connect(cfg), cfg.get("app_name")).recent(limit)]
     table = [f"{r['name']:<42} {r['kind']:<6} {r['status']:<11} {r['created']:%Y-%m-%d %H:%M}  {r['duration']}"
              for r in rows]  # fmt: skip
     output.show(rows, [r["name"] for r in rows] if quiet else table)
@@ -600,10 +606,8 @@ def list_jobs(
 def inspect(ctx: typer.Context, name: JobArgument, fmt: FormatOption = Format.table) -> None:
     """Show a job's status, instance, image, data locations, duration and failure reason."""
     output = use_format(ctx, fmt)
-    aws = connect(open_project(ctx).config)
-    kind, job = cloud.find_job(aws, name)
-    tags = cloud.job_tags(aws, job["TrainingJobArn"]) if kind == "training" else {}
-    lines = cloud.inspect_lines(kind, job, cloud.now(), tags)
+    job = find_job(ctx, name)
+    lines = job.inspect_lines(datetime.now(UTC), job.tags())
     output.show(dict(lines), [f"{label:<10} {value}" for label, value in lines])
 
 
@@ -614,38 +618,25 @@ def logs(
     follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep printing new lines until the job ends")] = False,
 ) -> None:
     """Print a job's log lines (stdout), as \\[host] message."""
-    aws = connect(open_project(ctx).config)
-    try:
-        kind, _ = cloud.find_job(aws, name)
-        if follow:
-            cloud.follow(aws, kind, name, show_logs=True, log_out=sys.stdout)
-        else:
-            for line in cloud.new_log_lines(aws, kind, name, {}):
-                typer.echo(line)
-    except KeyboardInterrupt:
-        raise typer.Exit(130) from None
+    job = find_job(ctx, name)
+    if follow:
+        job.follow(show_logs=True, log_out=sys.stdout)
+    else:
+        for line in job.new_log_lines({}):
+            typer.echo(line)
 
 
 @jobs.command()
 def cancel(ctx: typer.Context, name: JobArgument) -> None:
     """Stop a running job. Prints the job name."""
-    aws = connect(open_project(ctx).config)
-    kind, job = cloud.find_job(aws, name)
-    status = job["TrainingJobStatus" if kind == "training" else "ProcessingJobStatus"]
-    if status != "InProgress":
-        raise EasySmError(f"{name} is {status}; only InProgress jobs can be stopped")
-    cloud.stop_job(aws, kind, name)
+    find_job(ctx, name).stop()
     typer.echo(name)
 
 
 @jobs.command()
 def artifacts(ctx: typer.Context, name: JobArgument) -> None:
     """Print the S3 path of a training job's model.tar.gz."""
-    kind, job = cloud.find_job(connect(open_project(ctx).config), name)
-    # SageMaker records a model path even for failed jobs, so the status decides, as for deploy.
-    if kind != "training" or job["TrainingJobStatus"] != "Completed":
-        raise EasySmError(f"{name} has no usable model: only completed training jobs do")
-    typer.echo(job["ModelArtifacts"]["S3ModelArtifacts"])
+    typer.echo(find_job(ctx, name).model_data)
 
 
 @data.command("upload")

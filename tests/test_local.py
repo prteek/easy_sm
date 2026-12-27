@@ -10,10 +10,8 @@ from easy_sm.__main__ import app
 from easy_sm.config import Config
 from easy_sm.containers import Container, RunContainer, ServeContainer, TrainContainer
 from easy_sm.errors import InvalidValue
-from easy_sm.local import (
-    parse_env,
-    request_body,
-)
+from easy_sm.jobs import ProcessingSpec
+from easy_sm.local import request_body
 from easy_sm.project import Project
 
 DATA, MODEL, OUTPUT = Path("/p/data"), Path("/p/.easy_sm/model"), Path("/p/.easy_sm/output")
@@ -74,13 +72,13 @@ def test_env_value_stays_one_argument_even_if_it_looks_like_a_flag():
 
 
 def test_parse_env_keeps_equals_signs_and_empty_values():
-    assert parse_env(["A=1", "KEY=sk-12=34", "EMPTY="]) == {"A": "1", "KEY": "sk-12=34", "EMPTY": ""}
+    assert ProcessingSpec.parse_env(["A=1", "KEY=sk-12=34", "EMPTY="]) == {"A": "1", "KEY": "sk-12=34", "EMPTY": ""}
 
 
 @pytest.mark.parametrize("bad", ["NOVALUE", "=x"])
 def test_parse_env_rejects_pairs_without_a_key_or_equals(bad):
     with pytest.raises(ValueError):
-        parse_env([bad])
+        ProcessingSpec.parse_env([bad])
 
 
 def test_missing_script_is_caught_before_starting_a_container(tmp_path):

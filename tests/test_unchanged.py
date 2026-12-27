@@ -15,12 +15,11 @@ from easy_sm.aws import ResourceName
 from easy_sm.cloud import (
     endpoint_config_request,
     model_request,
-    processing_job_request,
     traffic_request,
-    training_job_request,
     variants_config_request,
 )
 from easy_sm.image import Image
+from easy_sm.jobs import ProcessingSpec, TrainingSpec
 
 runner = CliRunner()
 WHEN = datetime(2026, 11, 4, 15, 30, 0, tzinfo=UTC)
@@ -44,10 +43,11 @@ def project(tmp_path, monkeypatch):
 
 
 def test_whole_training_request():
-    request = training_job_request(
-        "job", "img", "role", "ml.m5.large", 2, "s3://b/in", "s3://b/out", 3600, {"A": "1"}, {"easy_sm:model": "m"}
-    )
-    assert request == {
+    spec = TrainingSpec(
+        instance="ml.m5.large", count=2, input="s3://b/in", output="s3://b/out", timeout=3600,
+        env={"A": "1"}, tags={"easy_sm:model": "m"},
+    )  # fmt: skip
+    assert spec.request("job", "img", "role") == {
         "TrainingJobName": "job",
         "RoleArn": "role",
         "AlgorithmSpecification": {"TrainingImage": "img", "TrainingInputMode": "File"},
@@ -66,10 +66,11 @@ def test_whole_training_request():
 
 
 def test_whole_processing_request():
-    request = processing_job_request(
-        "job", "img", "role", "ml.t3.medium", ["clean.py", "-x"], {"A": "1"}, "s3://b/in", "s3://b/out", 600
-    )
-    assert request == {
+    spec = ProcessingSpec(
+        instance="ml.t3.medium", program=["clean.py", "-x"], env={"A": "1"}, input="s3://b/in", output="s3://b/out",
+        timeout=600,
+    )  # fmt: skip
+    assert spec.request("job", "img", "role") == {
         "ProcessingJobName": "job",
         "RoleArn": "role",
         "AppSpecification": {"ImageUri": "img", "ContainerArguments": ["run", "clean.py", "-x"]},

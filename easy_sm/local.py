@@ -1,21 +1,10 @@
-"""Small helpers of `run` and `endpoints invoke`. Moves to the job and endpoint classes."""
+"""Small helpers of `endpoints invoke`. Moves to the endpoint classes."""
 
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 from easy_sm.errors import EasySmError, InvalidValue
-
-
-def parse_env(pairs: list[str]) -> dict[str, str]:
-    """['A=1', 'B=x=y'] → {'A': '1', 'B': 'x=y'}. Values may contain '=' or be empty."""
-    env: dict[str, str] = {}
-    for pair in pairs:
-        key, sep, value = pair.partition("=")
-        if not sep or not key:
-            raise InvalidValue(f"--env '{pair}' must look like KEY=VALUE")
-        env[key] = value
-    return env
 
 
 def request_body(data: str) -> bytes:
