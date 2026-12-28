@@ -70,7 +70,10 @@ def train(
     ] = None,
     output: Annotated[str | None, typer.Option("--output", help="S3 folder for the model")] = None,
     instance: InstanceOption = None,
-    count: Annotated[int | None, typer.Option("--count", help="Number of instances")] = None,
+    count: Annotated[
+        int | None,
+        typer.Option("--count", help="Number of instances; each gets all the data and runs the same train()"),
+    ] = None,
     timeout: TimeoutOption = None,
     model: ModelOption = None,
     no_wait: NoWaitFlag = False,
