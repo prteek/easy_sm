@@ -24,6 +24,14 @@ jobs:
       with:
         python-version: '3.13'
 
+    - name: Check the tag matches __version__
+      run: |
+        version="$(python -c 'import easy_sm; print(easy_sm.__version__)')"
+        if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+          echo "::error::Tag ${GITHUB_REF_NAME} does not match __version__ ${version} in easy_sm/__init__.py"
+          exit 1
+        fi
+
     - name: Check CHANGELOG.md has notes for this version
       run: |
         python scripts/release_notes.py "${GITHUB_REF_NAME}" > /dev/null
