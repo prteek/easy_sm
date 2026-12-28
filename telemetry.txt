@@ -1,5 +1,17 @@
 PROJECT: easy_sm
 
+2026-12-28:
+  DECISION: every concept is one class; no module-level functions in the library
+    Functions passed (session, kind, name, dict) around: about 8 places branched on the job kind,
+    cloud.py had 811 lines and one deploy helper took 10 parameters. A partial change was rejected
+    because two styles side by side would confuse later. Typer commands stay functions (Typer
+    builds the CLI from them); runtime/ is untouched because it is hashed into every image tag.
+    Not used: Singleton, Builder, Observer, Command, Decorator; nothing here needed them.
+    Cost: more classes and files. tests/test_structure.py keeps the rule.
+    Checked against 3.1.0: 48 offline CLI commands identical; read-only jobs, endpoints and
+    deploy --dry-run commands identical on a real account. Paid run (train, deploy, traffic,
+    rollback) still to do.
+
 2026-12-02:
   FINDING: rental AVM on 2.1.0 vs live 1.x: one regression in 45 requests
     Same model on a 2.1.0 SageMaker test endpoint and the live 1.x one, 45 identical requests:
