@@ -56,7 +56,7 @@ easy_sm endpoints delete <name>               # ask the user first
 | `endpoints deploy [NAME] --latest \| --model NAME \| --job JOB \| --tarball S3 \| --variants [--dry-run]` | Create or update an endpoint; fails if it rolls back. `--model`: newest completed job of that model. `--variants`: one variant per `[endpoint.variants.NAME]` | endpoint name |
 | `endpoints invoke [NAME] [--local] [--variant V] -d DATA\|@file` | One prediction request; `--variant` sends it to that variant, not by weight | response body |
 | `endpoints traffic [NAME] --weight V=N ...` | Change variant weights in place (no new instances); unnamed variants keep theirs | endpoint name |
-| `endpoints rollback [NAME]` | Back to the config the endpoint had before its last deploy (that config's weights) | endpoint name |
+| `endpoints rollback [NAME]` | Back to the config the endpoint had before its last deploy (that config's weights). Each run goes back one more deploy; no undo. Not after a failed deploy: SageMaker already put the endpoint back | endpoint name |
 | `endpoints serve --local [--port] [--model NAME]` | Local endpoint for the model from `train --local [--model NAME]` | nothing |
 | `endpoints ls`, `endpoints describe [NAME]` | Endpoint status, size, model, image; with variants, each one's share of traffic and its own lines | table or JSON |
 | `endpoints delete NAME [--delete-config]` | Delete at once, no prompt | what was deleted |

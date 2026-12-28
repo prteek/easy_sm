@@ -191,7 +191,11 @@ easy_sm endpoints traffic --weight control=50 --weight treatment=50
 easy_sm endpoints rollback                                # back to the config before the last deploy
 ```
 
-Weights are relative, and `traffic` changes them in place without starting new instances. `rollback` goes back to the endpoint's previous config with that config's weights. SageMaker splits requests at random, so the same customer can reach different variants; if each customer must keep one variant, pick it in your application and send it with `--variant` (`TargetVariant` in the AWS SDK). Each variant runs its own instances (`instance` and `count` per variant; serverless endpoints take one model).
+Weights are relative, and `traffic` changes them in place without starting new instances. `rollback` goes back to the endpoint's previous config with that config's weights.
+
+`rollback` goes back one deploy each time you run it, and there is no undo: to go forward again, deploy the model you want. Don't run it after a failed deploy: SageMaker has already put the endpoint back, so `rollback` would go one deploy further. It needs the earlier endpoint config to still exist.
+
+SageMaker splits requests at random, so the same customer can reach different variants; if each customer must keep one variant, pick it in your application and send it with `--variant` (`TargetVariant` in the AWS SDK). Each variant runs its own instances (`instance` and `count` per variant; serverless endpoints take one model).
 
 ## Customise the image
 

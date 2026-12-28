@@ -1,8 +1,8 @@
-# easy_sm v2 diagrams
+# easy_sm diagrams
 
-Open the `.excalidraw` files at [excalidraw.com](https://excalidraw.com) (File → Open) or with the Excalidraw VS Code extension. They describe easy_sm 2.0.1 on `main`.
+Open the `.excalidraw` files at [excalidraw.com](https://excalidraw.com) (File → Open) or with the Excalidraw VS Code extension. They describe easy_sm 3.1.1.
 
-Colours: green = function, amber diamond = check, red = stops with an error, light green = success, purple = inside the container, blue = AWS, dashed white = your code.
+Colours: green = function, method or class, amber diamond = check, red = stops with an error, light green = success, purple = inside the container (in `23-classes`: abstract class), blue = AWS, dashed white = your code.
 
 | File | Shows |
 |---|---|
@@ -10,7 +10,7 @@ Colours: green = function, amber diamond = check, red = stops with an error, lig
 | `02-workflow` | One project from `init` to a cloud job, in order |
 | `03-calls-setup` | Call map for `init`, `env`, `build`, `dockerfile` |
 | `04-calls-local` | Call map for `train/run --local`, `endpoints serve/invoke --local` |
-| `05-calls-cloud` | Call map for `push`, cloud `train` and `run`, `cloud.py` grouped by concern |
+| `05-calls-cloud` | Call map for `push`, cloud `train` and `run`, grouped by file |
 | `06-calls-runtime` | Call map inside the image (`python -m runtime ...`) |
 | `07-settings` | Loading `easy_sm.toml` and resolving a setting |
 | `08-env` | What `easy_sm env` checks and prints |
@@ -28,51 +28,35 @@ Colours: green = function, amber diamond = check, red = stops with an error, lig
 | `20-jobs-data` | The checks in `jobs inspect/logs/cancel/artifacts` and `data upload` |
 | `21-dry-run` | What `--dry-run` reads and what it never does |
 | `22-credentials` | How AWS credentials reach a local container (names in argv, values in the environment) |
+| `23-classes` | Every main class: what it is a kind of and what it works with. Start here to read the code |
+| `24-traffic-rollback` | The checks in `endpoints traffic` and `rollback`, and how far each `rollback` goes back |
 
-## Which command uses which function
+## Which command uses which class
 
-| Function | init | env | build | push | train --local | run --local | serve | invoke | train | run |
+| Class | init | env | build | push | train --local | run --local | serve | invoke | train | run |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `config.load`, `Config.resolve` | | ● | ● | ● | ● | ● | ● | | ● | ● |
-| `init.create_project` | ● | | | | | | | | | |
-| `image.image_tag` | | ● | | | | | | | | |
-| `image.build` | | | ● | ● | ● | ● | ● | | ● | ● |
-| `local.local_dirs` | | | | | ● | ● | ● | | | |
-| `local.check_script`, `parse_env` | | | | | | ● | | | | ● |
-| `local.*_command`, `local.docker` | | | | | ● | ● | ● | | | |
-| `local.request_body`, `local.invoke` | | | | | | | | ● | | |
-| `cloud.session`, `account_id` | | ● | | ● | | | | | ● | ● |
-| `cloud.push` | | | | ● | | | | | ● | ● |
-| `cloud.default_bucket`, `ensure_bucket` | | | | | | | | | if input/output unset | |
-| `cloud.check_s3_has_data` | | | | | | | | | ● | |
-| `cloud.parse_timeout`, `job_name`, `start`, `follow` | | | | | | | | | ● | ● |
-| `cloud.training_job_request` | | | | | | | | | ● | |
-| `cloud.processing_job_request` | | | | | | | | | | ● |
-| runtime `run_training` | | | | | ● | | | | ● | |
-| runtime `run_command` | | | | | | ● | | | | ● |
-| runtime `create`, `make_app` | | | | | | | ● | answers it | | |
-| `cloud.container_credentials` | | | | | ● | ● | ● | | | |
+| `Project` | `create` | ● | ● | ● | ● | ● | ● | cloud | ● | ● |
+| `Config` | name check | ● | ● | ● | ● | ● | ● | cloud | ● | ● |
+| `Image` | | tag | ● | ● | ● | ● | ● | | ● | ● |
+| `ImagePublisher` | | | `build` | `publish` | `build` | `build` | `build` | | `publish` | `publish` |
+| `Container` | | | | | `TrainContainer` | `RunContainer` | `ServeContainer` | | | |
+| `Aws` | | ● | | ● | credentials | credentials | credentials | cloud | ● | ● |
+| `S3Path` | | | | | | | | | ● | |
+| `JobSpec` | | | | | | `parse_env` | | | `TrainingSpec` | `ProcessingSpec` |
+| `JobLauncher`, `Job` | | | | | | | | | ● | ● |
+| `PredictionTarget` | | | | | | | | `Endpoint` or `LocalEndpoint` | | |
 
 ### Endpoints, jobs and data
 
-| Function | deploy | invoke | ls | describe | delete | jobs ls | inspect | logs | cancel | artifacts | data upload |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| `latest_job`, `pick_latest` | `--latest` | | | | | | | | | | |
-| `is_own` | `--latest` | | | | | ● | | | | | |
-| `job_source` | `--latest`, `--job` | | | | | | | | | | |
-| `resource_name`, `model_request`, `endpoint_config_request` | ● | | | | | | | | | | |
-| `deploy`, `wait_for_endpoint`, `deploy_outcome` | ● | | | | | | | | | | |
-| `find_endpoint` | ● | | | | | | | | | | |
-| `invoke_endpoint` | | cloud | | | | | | | | | |
-| `list_endpoints` | | | ● | | | | | | | | |
-| `endpoint_details`, `describe_lines` | | | | ● | | | | | | | |
-| `delete_endpoint` | | | | | ● | | | | | | |
-| `list_jobs`, `job_rows`, `fmt_duration` | | | | | | ● | | | | | |
-| `find_job` | | | | | | | ● | ● | ● | ● | |
-| `inspect_lines` | | | | | | | ● | | | | |
-| `new_log_lines`, `follow` | | | | | | | | ● | | | |
-| `stop_job` | | | | | | | | | ● | | |
-| `upload_plan`, `upload` | | | | | | | | | | | ● |
+| Command | Calls |
+|---|---|
+| `endpoints deploy` | `ModelSource.from_options`, `DeploymentPlanner`, `Endpoint.deploy`, `Endpoint.wait_until_serving` |
+| `endpoints traffic` | `Endpoint.set_traffic`, `Endpoint.wait_until_serving` |
+| `endpoints rollback` | `Endpoint.rollback`, `Endpoint.wait_until_serving` |
+| `endpoints ls`, `describe`, `delete` | `Endpoint.summaries`; `Endpoint.details`; `Endpoint.delete` |
+| `jobs ls` | `JobRepository.recent`, `Job.row` |
+| `jobs inspect`, `logs`, `cancel`, `artifacts` | `JobRepository.find`, then `Job.inspect_lines`; `Job.new_log_lines` or `Job.follow`; `Job.stop`; `Job.model_data` |
+| `data upload` | `S3Path.upload_plan`, `S3Path.upload` |
 
 ## Where files are, in each place
 
@@ -86,17 +70,22 @@ Colours: green = function, amber diamond = check, red = stops with an error, lig
 | Your code | `src/` (baked into the image) | `/opt/app/src` | same image, pulled from ECR |
 | easy_sm runtime | package `easy_sm/runtime/` (baked in) | `/opt/app/runtime` | same image |
 
-## Pure functions and functions with side effects
+## Pure methods and methods with side effects
 
-Pure functions take inputs and return a value; they are what `tests/` checks, without mocks. Functions with side effects are kept thin and were checked by running them for real.
+Pure methods take inputs and return a value; they are what `tests/` checks, without mocks. Methods with side effects are kept thin and are checked by running them for real.
 
 | File | Pure (tested) | Side effects (thin) |
 |---|---|---|
-| `config.py` | `_flatten`, `check_app_name`, `Config.resolve`, `Config.get` | `load` (reads the file) |
-| `init.py` | `app_name_from_folder` | `scaffold_files`, `create_project` (read and write files) |
-| `image.py` | `dockerfile`, `image_hash`, `build_command` | `python_version`, `image_files`, `_folder`, `write_context` (files); `build`, `exists_locally`, `_run`, `_succeeds` (uv, docker) |
-| `local.py` | `docker_run`, `train_command`, `run_command`, `serve_command`, `parse_env`, `local_paths` | `local_dirs`, `empty`, `check_script`, `request_body` (files); `docker`, `invoke` (docker, HTTP) |
-| `cloud.py` | `session_kwargs`, `default_bucket`, `ecr_uri`, `job_name`, `parse_timeout`, `split_s3`, `training_job_request`, `processing_job_request`, `host_of`, `check_endpoint_name`, `is_own`, `pick_latest`, `resource_name`, `model_request`, `endpoint_config_request`, `deploy_outcome`, `image_hash_of`, `describe_lines`, `fmt_duration`, `job_rows`, `inspect_lines`, `upload_plan`, `credential_env` | `session`, `account_id`, `push`, `in_ecr`, `_docker`, `check_s3_has_data`, `ensure_bucket`, `describe`, `new_log_lines`, `follow`, `start`, `latest_job`, `job_source`, `find_endpoint`, `deploy`, `wait_for_endpoint`, `invoke_endpoint`, `list_endpoints`, `endpoint_details`, `delete_endpoint`, `list_jobs`, `find_job`, `stop_job`, `upload`, `container_credentials` (AWS, docker) |
+| `config.py` | `Config.resolve`, `Config.get`, `Config.for_model`, `ModelSpec.from_table`, `VariantSpec.from_table` | `Config.load` (reads the file) |
+| `project.py` | `Project.app_name_from_folder`, `Project.model_dir` | `Project.create`, `Project.make_local_dirs` (files), `Project.lock` (uv), `GitRepo.commit` (git) |
+| `image.py` | `Image.dockerfile`, `Image.hash`, `Image.tag` | `Image.of`, `Image.write_to` (files), `Image.build` |
+| `docker.py` | `Docker.build_command` | `Docker.has_image`, `Docker.build`, `Docker.run`, `Docker.push` |
+| `containers.py` | `Container.command` | `Container.run` |
+| `aws.py` | `S3Path.bucket`, `S3Path.key`, `ResourceName`, `Aws.credential_env` | `Aws.connect`, `Aws.account`, `S3Path.require_data`, `S3Path.ensure_bucket`, `S3Path.upload` |
+| `publishing.py` | `EcrRegistry.uri` (once the account is known) | `EcrRegistry.has`, `EcrRegistry.push`, `ImagePublisher.build`, `ImagePublisher.publish` |
+| `jobs.py` | `JobSpec.request`, `JobSpec.parse_timeout`, `Job.row`, `Job.inspect_lines`, `JobRepository.newest`, `JobRepository.search_request` | `Job.create`, `Job.refresh`, `Job.follow`, `Job.stop`, `JobRepository.find`, `JobRepository.recent`, `JobLauncher.start` |
+| `deployment.py` | `Hosting.settings`, `Deployment.model_requests`, `Deployment.config_request`, `ModelSource.from_options` | `ModelSource.resolve` |
+| `endpoints.py` | `Endpoint.invoke_request`, `Endpoint.traffic_request`, `Endpoint.rollback_target`, `Endpoint.problem_with`, `EndpointDetails.lines` | `Endpoint.deploy`, `Endpoint.wait_until_serving`, `Endpoint.set_traffic`, `Endpoint.rollback`, `Endpoint.delete`, `LocalEndpoint.invoke` |
 | `runtime/` | `build_command`, `make_app`, `decode`, `respond`, `gunicorn_command` | `load_from`, `run_training`, `create`, `serve`, `run_command`, `main` (imports, files, exec) |
 
 ## Exit codes

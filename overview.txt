@@ -41,9 +41,9 @@ SYSTEM:
   easy_sm.toml -> config -> image build -> ECR push -> train/run job -> model -> deploy -> invoke
   cli        easy_sm/__main__.py   Typer; wires the components; stdout data, stderr messages
   config     easy_sm/config.py     easy_sm.toml (stdlib tomllib); env AWS_REGION, SAGEMAKER_ROLE
-  init       easy_sm/init.py       copies easy_sm/scaffold/ (src/train.py, src/predict.py, data/)
+  project    easy_sm/project.py    a project's folders, git commit; init copies easy_sm/scaffold/
   image      easy_sm/image.py      docker CLI (linux/amd64), uv; hash of src/, uv.lock, runtime/
-  local      easy_sm/local.py      docker CLI; .easy_sm/ for model and output; creds from cloud.py
-  cloud      easy_sm/cloud.py      boto3 default credential chain: ECR, SageMaker, Logs, S3, STS
+  local      easy_sm/containers.py docker CLI; .easy_sm/ for model and output; creds from aws.py
+  cloud      easy_sm/aws.py        boto3 default credential chain; used by publishing, jobs, endpoints
   runtime    easy_sm/runtime/      inside the image; stdlib only, gunicorn; user code in src/
   skill      easy_sm/skill.md      agent guide written by easy_sm skill; checked by a test

@@ -4,8 +4,9 @@ from types import ModuleType
 
 import pytest
 
-from easy_sm.config import ConfigError, load
-from easy_sm.init import app_name_from_folder, create_project
+from easy_sm.config import Config
+from easy_sm.errors import ConfigError
+from easy_sm.project import Project
 
 
 def import_file(path: Path) -> ModuleType:
@@ -17,29 +18,29 @@ def import_file(path: Path) -> ModuleType:
 
 
 def test_new_project_has_a_valid_config(tmp_path):
-    create_project(tmp_path / "churn")
-    assert load(tmp_path / "churn" / "easy_sm.toml").values["app_name"] == "churn"
+    Project.create(tmp_path / "churn")
+    assert Config.load(tmp_path / "churn" / "easy_sm.toml").values["app_name"] == "churn"
 
 
 def test_app_name_comes_from_folder_name():
-    assert app_name_from_folder(Path("My Churn_Model")) == "my-churn-model"
+    assert Project.app_name_from_folder(Path("My Churn_Model")) == "my-churn-model"
 
 
 def test_name_option_overrides_folder_name(tmp_path):
-    create_project(tmp_path, name="churn")
-    assert load(tmp_path / "easy_sm.toml").values["app_name"] == "churn"
+    Project.create(tmp_path, name="churn")
+    assert Config.load(tmp_path / "easy_sm.toml").values["app_name"] == "churn"
 
 
 def test_never_overwrites_existing_files(tmp_path):
     (tmp_path / "easy_sm.toml").write_text("mine")
     with pytest.raises(ConfigError, match="Not overwriting"):
-        create_project(tmp_path, name="churn")
+        Project.create(tmp_path, name="churn")
     assert (tmp_path / "easy_sm.toml").read_text() == "mine"
     assert not (tmp_path / "src").exists()  # nothing else was written either
 
 
 def test_sample_train_and_predict_work_together(tmp_path):
-    create_project(tmp_path, name="churn")
+    Project.create(tmp_path, name="churn")
     model_dir = tmp_path / "model"
     model_dir.mkdir()
 

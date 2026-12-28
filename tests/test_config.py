@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from easy_sm.config import Config, ConfigError, check_app_name, load
+from easy_sm.config import Config
+from easy_sm.errors import ConfigError
 
 NO_ENV: dict[str, str] = {}
 
@@ -53,42 +54,42 @@ def test_source_names_the_file_actually_used():
 
 
 def test_load_flattens_sections(tmp_path):
-    cfg = load(write(tmp_path, 'app_name = "churn"\n[run]\nenv = { LOG_LEVEL = "info" }\n'))
+    cfg = Config.load(write(tmp_path, 'app_name = "churn"\n[run]\nenv = { LOG_LEVEL = "info" }\n'))
     assert cfg.values == {"app_name": "churn", "run.env": {"LOG_LEVEL": "info"}}
 
 
 def test_missing_file_says_run_init(tmp_path):
     with pytest.raises(ConfigError, match="easy_sm init"):
-        load(tmp_path / "easy_sm.toml")
+        Config.load(tmp_path / "easy_sm.toml")
 
 
 def test_typo_in_setting_name_is_an_error(tmp_path):
     with pytest.raises(ConfigError, match="unknown setting 'train.instnace'"):
-        load(write(tmp_path, 'app_name = "churn"\n[train]\ninstnace = "ml.m5.large"\n'))
+        Config.load(write(tmp_path, 'app_name = "churn"\n[train]\ninstnace = "ml.m5.large"\n'))
 
 
 def test_wrong_type_is_an_error(tmp_path):
     with pytest.raises(ConfigError, match="'train.count' should be int, got str"):
-        load(write(tmp_path, 'app_name = "churn"\n[train]\ncount = "2"\n'))
+        Config.load(write(tmp_path, 'app_name = "churn"\n[train]\ncount = "2"\n'))
 
 
 @pytest.mark.parametrize("section", ["run", "train", "endpoint"])
 def test_env_values_must_be_strings_in_every_section(tmp_path, section):
     with pytest.raises(ConfigError, match=f"{section}.env values must be strings"):
-        load(write(tmp_path, f'app_name = "churn"\n[{section}]\nenv = {{ WORKERS = 1 }}\n'))
+        Config.load(write(tmp_path, f'app_name = "churn"\n[{section}]\nenv = {{ WORKERS = 1 }}\n'))
 
 
 def test_invalid_toml_is_an_error(tmp_path):
     with pytest.raises(ConfigError):
-        load(write(tmp_path, 'app_name = "churn\n'))
+        Config.load(write(tmp_path, 'app_name = "churn\n'))
 
 
 @pytest.mark.parametrize("name", ["churn", "churn-model", "model2"])
 def test_valid_app_names(name):
-    check_app_name(name)
+    Config.check_app_name(name)
 
 
 @pytest.mark.parametrize("name", ["Churn", "churn_model", "-churn", "churn--model", "a" * 33, ""])
 def test_invalid_app_names(name):
     with pytest.raises(ConfigError):
-        check_app_name(name)
+        Config.check_app_name(name)

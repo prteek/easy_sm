@@ -7,7 +7,8 @@ import pytest
 from typer.testing import CliRunner
 
 from easy_sm.__main__ import app
-from easy_sm.config import ConfigError, load
+from easy_sm.config import Config
+from easy_sm.errors import ConfigError
 
 runner = CliRunner()
 
@@ -93,4 +94,4 @@ def test_retired_setting_says_what_to_do_instead(tmp_path):
     path = tmp_path / "easy_sm.toml"
     path.write_text('app_name = "churn"\n[aws]\nprofile = "dev"\n')
     with pytest.raises(ConfigError, match="removed in 2.0.*AWS_PROFILE"):
-        load(path)
+        Config.load(path)
