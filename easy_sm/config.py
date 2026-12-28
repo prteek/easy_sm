@@ -250,6 +250,13 @@ class Config:
         """Return just the value of a setting."""
         return self.resolve(key, flag)[0]
 
+    def required_role(self) -> str:
+        """The IAM role SageMaker runs as. Only cloud commands need one."""
+        role = self.get("aws.role")
+        if not role:
+            raise ConfigError("No IAM role: set [aws] role in easy_sm.toml or SAGEMAKER_ROLE")
+        return role
+
     def for_model(self, name: str) -> "Config":
         """This config with [models.NAME] folded into [train]: its instance and count replace
         the train values, its env is merged over train.env, and EASY_SM_MODEL names the model."""

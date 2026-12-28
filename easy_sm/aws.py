@@ -108,6 +108,14 @@ class S3Path:
     def key(self) -> str:
         return self.uri.removeprefix("s3://").partition("/")[2]
 
+    @classmethod
+    def default(cls, aws: Aws, app: str, folder: str, create: bool = True) -> "S3Path":
+        """s3://sagemaker-<region>-<account>/<app>/<folder>, creating the bucket if needed (not for --dry-run)."""
+        path = cls(f"s3://{aws.default_bucket}/{app}/{folder}")
+        if create:
+            path.ensure_bucket(aws)
+        return path
+
     def require_data(self, aws: Aws, hint: str) -> None:
         """Fail now, not minutes later on a paid instance, if nothing is there. hint says how to fix it."""
         found = aws.client("s3").list_objects_v2(Bucket=self.bucket, Prefix=self.key, MaxKeys=1).get("KeyCount", 0)
