@@ -29,6 +29,7 @@ Colours: green = function, method or class, amber diamond = check, red = stops w
 | `21-dry-run` | What `--dry-run` reads and what it never does |
 | `22-credentials` | How AWS credentials reach a local container (names in argv, values in the environment) |
 | `23-classes` | Every main class: what it is a kind of and what it works with. Start here to read the code |
+| `24-traffic-rollback` | The checks in `endpoints traffic` and `rollback`, and how far each `rollback` goes back |
 
 ## Which command uses which class
 

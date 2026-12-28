@@ -637,6 +637,30 @@ DIAGRAMS["23-classes"] = dict(
            E("pla", "src", "resolves", True), E("pla", "dep", "makes", True), E("end", "pt"), E("le", "pt"), E("end", "dep", "deploys", True), E("end", "aws", None, True)],
     caption="To add a kind, write a subclass and name it where the kind is chosen (e.g. JobRepository.KINDS); code using the purple class stays the same.\nCollaborators arrive through constructors or arguments, so there are no globals.")
 
+DIAGRAMS["24-traffic-rollback"] = dict(
+    title="endpoints traffic and rollback: the checks, and how far rollback goes", rankdir="LR",
+    subtitle="commands/endpoints.py: traffic, rollback · endpoints.py: Endpoint.set_traffic, Endpoint.rollback, Endpoint.wait_until_serving",
+    nodes=[N("t", "endpoints traffic [NAME]\n--weight V=N ..."), N("t1", "--weight given,\nall NAME=NUMBER?", "check"), N("te1", "exit 2: how to write it", "fail"),
+           N("t2", "variants exist, no weight\nbelow 0, total above 0?", "check"), N("te2", "exit 1: says which rule", "fail"),
+           N("t3", "update_endpoint_weights_and_capacities\nsame config, same instances", "aws"), N("tw", "wait_until_serving:\nInService again?"), N("tok", "stdout: endpoint name", "ok"),
+           N("tf", "exit 1: Failed with reason", "fail"),
+           N("r", "endpoints rollback [NAME]"), N("r1", "current config has the tag\neasy_sm:previous-config?", "check"),
+           N("re1", "exit 1: no earlier config\n(the endpoint's first deploy)", "fail"),
+           N("r2", "that config\nstill exists?", "check"), N("re2", "exit 1: it no longer exists", "fail"),
+           N("r3", "update_endpoint to it\n(its own weights apply)", "aws"), N("rw", "wait_until_serving:\nInService on that config?"),
+           N("rok", "stdout: endpoint name", "ok"), N("rf", "exit 1: Failed, or\nstill on the other config", "fail"),
+           N("c", "config C, tag: B", "aws"), N("b", "config B, tag: A", "aws"), N("a", "config A, no tag\n(first deploy)", "aws"), N("no", "exit 1: nothing earlier", "fail"),
+           N("f", "deploy of C failed", "note"), N("fb", "SageMaker itself puts the\nendpoint back on B, tag: A", "aws"), N("fa", "config A: one deploy\ntoo far", "fail")],
+    clusters={"t": ("traffic: change the split", ["t", "t1", "te1", "t2", "te2", "t3", "tw", "tok", "tf"]),
+              "r": ("rollback: back to the earlier config", ["r", "r1", "re1", "r2", "re2", "r3", "rw", "rok", "rf"]),
+              "x": ("example: deployed A, then B, then C", ["c", "b", "a", "no"]),
+              "y": ("example: the deploy of C fails", ["f", "fb", "fa"])},
+    edges=[E("t", "t1"), E("t1", "te1", "no"), E("t1", "t2", "yes"), E("t2", "te2", "no"), E("t2", "t3", "yes"), E("t3", "tw"), E("tw", "tok", "yes"), E("tw", "tf", "no"),
+           E("r", "r1"), E("r1", "re1", "no"), E("r1", "r2", "yes"), E("r2", "re2", "no"), E("r2", "r3", "yes"), E("r3", "rw"), E("rw", "rok", "yes"), E("rw", "rf", "no"),
+           E("c", "b", "1st rollback"), E("b", "a", "2nd rollback"), E("a", "no", "3rd rollback"),
+           E("f", "fb"), E("fb", "fa", "rollback")],
+    caption="Every deploy tags its new config with the config it replaces, and rollback follows that tag: one deploy back per run, and no undo.\nTo go forward again, deploy the model you want. After a failed deploy, don't roll back: the endpoint is already on the old config.")
+
 
 def main() -> None:
     out = Path(sys.argv[1])
