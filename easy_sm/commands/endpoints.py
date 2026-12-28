@@ -137,6 +137,10 @@ def rollback(
     """Put an endpoint back on the config it had before its last deploy.
 
     Weights changed with 'endpoints traffic' are not kept: the earlier config's own weights apply.
+
+    Each run goes back one more deploy, and there is no undo.
+    Not after a failed deploy: SageMaker has already put the endpoint back.
+
     Prints the endpoint name once it is in service on that config.
     """
     cli: Run = ctx.obj
