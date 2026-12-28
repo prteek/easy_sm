@@ -2,6 +2,21 @@
 
 What changed in each release of easy_sm, newest first. The GitHub release for a version shows its section from this file.
 
+## 3.1.1 - 2026-12-28
+
+The code is now organised as classes, one per concept. Commands, options, output, AWS requests, names and image tags are the same, so upgrading rebuilds nothing. If you import from easy_sm in Python: `easy_sm.cloud`, `easy_sm.local` and `easy_sm.init` are gone. Only the command line is a supported interface.
+
+### Changed
+
+- A missing AWS region stops `push` and `run`, and a missing IAM role stops `train` and `run`, before the image is built, not after.
+- A `run --env` value longer than SageMaker's 256 characters is refused before the image is built, not after.
+- An unexpected `ValueError` inside easy_sm shows its traceback instead of a one-line message, so it can be reported as the bug it is.
+
+### Fixed
+
+- `endpoints deploy --job ""` (e.g. from an unset shell variable) is an error. It used to deploy the newest training job.
+- Ctrl-C during `endpoints deploy`, before the endpoint is touched, no longer says that the endpoint "keeps deploying".
+
 ## 3.1.0 - 2026-12-10
 
 ### Added

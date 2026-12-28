@@ -24,28 +24,38 @@ uv venv -p 3.13 && uv pip install -e . --group dev   # dev setup
 .venv/bin/easy_sm --help
 ```
 
-## What exists (3.1.0)
+## What exists (3.1.1)
 
 ```
 easy_sm/
 ├── __init__.py        # __version__ (single source; pyproject reads it)
-├── __main__.py        # Typer app: --config, init, env, build, push, train/run (cloud or --local), endpoints deploy/invoke/traffic/rollback/ls/describe/delete, serve --local,
-│                      #   jobs ls/inspect/logs/cancel/artifacts, data upload, dockerfile, skill;
-│                      #   --dry-run (train, run, push, deploy), --format json (env, jobs ls/inspect, endpoints ls/describe)
-├── config.py          # easy_sm.toml loading/validation, SETTINGS table, Config.resolve();
-│                      #   [models.NAME] tables (env/instance/count) → Config.for_model() folds one into [train] + EASY_SM_MODEL;
-│                      #   [endpoint.variants.NAME] tables (model|job, weight, instance, count) → Config.variants
-├── init.py            # create_project(): copies scaffold/, never overwrites
+├── __main__.py        # assembles the Typer app from commands/ (in --help order); --config; exports app and cli
+├── commands/          # Typer functions: parse options, call the library, print
+│   ├── options.py     # options shared by several commands (--local, --model, --dry-run, --format, ...)
+│   ├── project.py     # init, env, build, push, dockerfile, skill
+│   ├── train.py       # train, run (cloud or --local); launch(): start any JobSpec and follow it
+│   ├── endpoints.py   # endpoints serve/deploy/invoke/traffic/rollback/ls/describe/delete (delete never uses a default name)
+│   ├── jobs.py        # jobs ls/inspect/logs/cancel/artifacts
+│   └── data.py        # data upload
+├── handler.py         # Run (ctx.obj: config path, output, docker), ErrorHandlingGroup: errors → message + exit code
+├── errors.py          # EasySmError(exit_code) and its subclasses
+├── output.py          # Output → TableOutput, JsonOutput (--format, and errors in that format)
+├── config.py          # Config: easy_sm.toml loading/validation, SETTINGS table, resolve(), for_model() (folds [models.NAME] into [train]
+│                      #   + EASY_SM_MODEL); ModelSpec and VariantSpec check their own tables
+├── project.py         # Project: create() (init; never overwrites), folders, .easy_sm/ (--model: .easy_sm/models/NAME), uv lock;
+│                      #   GitRepo: commit sha, -dirty for changes in TRAINING_FILES or the config
+├── image.py           # Image.of(project): files → hash, tag, build folder; generated uv Dockerfile
+├── docker.py          # Docker: the only place that runs docker
+├── containers.py      # Container → Train/Run/ServeContainer: docker run argv (AWS credentials as `-e NAME` only)
+├── aws.py             # Aws (session from the default credential chain, account, clients, container credentials),
+│                      #   S3Path (checks, default bucket, upload), ResourceName (names, belongs_to)
+├── publishing.py      # ImagePublisher → EcrPublisher, DryRunPublisher; EcrRegistry (ECR lookup and push); ReadyImage
+├── jobs.py            # Job → TrainingJob, ProcessingJob (status, logs, follow, stop); JobRepository (find, recent, latest_trained);
+│                      #   JobSpec → TrainingSpec, ProcessingSpec (Create*Job requests); JobLauncher (prepare, start)
+├── deployment.py      # ModelSource → LatestJob, LatestModelJob, NamedJob, Tarball; Hosting → InstanceHosting, ServerlessHosting;
+│                      #   Deployment → SingleModelDeployment, VariantsDeployment (requests); DeploymentPlanner
+├── endpoints.py       # PredictionTarget → Endpoint (deploy, wait, traffic, rollback, details, delete), LocalEndpoint; EndpointDetails
 ├── skill.md           # agent guide written by `easy_sm skill`; tests/test_agents.py fails if a command is missing from it
-├── image.py           # image_files() → hash tag + build folder; generated uv Dockerfile; build(); git_commit() (sha, -dirty for changes in TRAINING_FILES or the config)
-├── local.py           # docker run argv builders (train/run/serve; AWS credentials as `-e NAME` only), parse_env, invoke(); .easy_sm/ (--model: .easy_sm/models/NAME)
-├── cloud.py           # boto3: session (default credential chain), ECR push, Create*Job requests, follow() logs,
-│                      #   endpoints: model/config requests, deploy + wait + deploy_outcome, invoke, ls, describe, delete;
-│                      #   variants: variants_config_request, variant_model_name, with_previous_config (rollback tag),
-│                      #   rollback_target/rollback, traffic_request/set_traffic, parse_weights, invoke_request (TargetVariant)
-│                      #   jobs: is_own, job_rows, inspect_lines, find_job, job_tags, stop_job; upload_plan + upload
-│                      #   lineage: training_tags (easy_sm:model, easy_sm:git-commit); latest_model_search/latest_model_job (deploy --model)
-│                      #   container_credentials: current boto3 credentials for --local containers
 ├── runtime/           # runs INSIDE the image as top-level `runtime`: stdlib only, relative imports
 │   ├── __init__.py    # /opt/ml paths, load_from() to import user code from src/
 │   ├── __main__.py    # python -m runtime train | serve | run COMMAND...
@@ -74,11 +84,18 @@ pyproject.toml         # packaging (hatchling), dev dependency group, pytest/myp
 - `diagrams/`: flows and call maps. When a command or check changes, update `make_diagrams.py` and run `python3 diagrams/make_diagrams.py diagrams`
 - `overview.txt`, `telemetry.txt`, `todolist.txt`: project docs (see `/dev:project-docs` under Skills)
 - When adding a command: update `skill.md`, the README command table and the diagrams
-- `easy_sm dockerfile` prints a header of rules plus `image.dockerfile(...)`; users save it with `> Dockerfile` (no `--write`: piping does it). A project `Dockerfile` replaces the generated one in `image_files()`
+- `easy_sm dockerfile` prints a header of rules plus `Image.dockerfile(...)`; users save it with `> Dockerfile` (no `--write`: piping does it). A project `Dockerfile` replaces the generated one in `Image.of()`
+
+### Design rule: every concept is one class
+- No module-level functions in the library: behaviour lives on the class it belongs to. `tests/test_structure.py` fails otherwise, and if the library imports from `commands/`
+- Collaborators (`Aws`, `Docker`, `ImagePublisher`) are passed in through constructors or arguments. No globals, no singletons
+- Data is a frozen dataclass; dicts are only boto3 requests and responses
+- A choice between kinds is a subclass, not an `if`: `Job`, `JobSpec`, `Container`, `ModelSource`, `Hosting`, `Deployment`, `ImagePublisher`, `Output`. A new kind = a subclass plus the one place that picks it (e.g. `JobRepository.KINDS`)
+- Exceptions: `commands/` and `__main__.py` hold functions, because Typer builds the CLI from them (a command parses options, calls the library, prints; small helpers shared by commands of one file may sit beside them). `runtime/` is hashed into the image tag, so editing it rebuilds every user's image; `scaffold/` is the user's code
 
 ### Config (`easy_sm/config.py`)
 - Every known setting is listed in `SETTINGS` as `"section.name": Setting(type, env=..., default=...)`. Adding a setting = one line there (and a commented line in `scaffold/easy_sm.toml`)
-- `load(path)` rejects retired keys with a hint (`RETIRED`, e.g. `aws.profile`), unknown keys, wrong types, missing/invalid `app_name`, non-string values in any `*.env` table (`train.env`, `run.env`, `endpoint.env`). Raises `ConfigError`
+- `Config.load(path)` rejects retired keys with a hint (`RETIRED`, e.g. `aws.profile`), unknown keys, wrong types, missing/invalid `app_name`, non-string values in any `*.env` table (`train.env`, `run.env`, `endpoint.env`). Raises `ConfigError`
 - `Config.resolve(key, flag)` returns `(value, source)`; `Config.get(key, flag)` returns the value. `env` is a parameter so tests pass a dict instead of patching `os.environ`
 - `app_name`: lowercase letters, digits, single hyphens, max 32 chars (it becomes the Docker image, ECR repo and SageMaker job/endpoint name prefix)
 - Env overrides: `AWS_REGION`, `SAGEMAKER_ROLE`. With no region set, boto3's own (`AWS_DEFAULT_REGION`, `~/.aws`) is used
@@ -88,9 +105,9 @@ pyproject.toml         # packaging (hatchling), dev dependency group, pytest/myp
 
 - Type hints on all parameters and return values; f-strings
 - Typer options with `Annotated[..., typer.Option(..., help=...)]`; always help text
-- Errors: raise `ConfigError` (or a specific exception) in library code; the CLI layer prints the message to **stderr** with `typer.echo(..., err=True)` and exits 1
+- Errors: raise a subclass of `EasySmError` (`errors.py`), which carries its exit code (1; `UsageError` 2; `StillRunning` 130). `ErrorHandlingGroup` (`handler.py`) prints it to **stderr** for every command, so commands have no `except` blocks for it. Never raise a plain `ValueError` for a user's mistake: it is treated as a bug and shows a traceback
 - Imports: standard library → third-party → local, alphabetical
-- **Keep AWS and Docker calls thin**: pure functions build the request (boto3 call kwargs, `docker` argv, image hash); the line that sends it does nothing else. Test the pure functions
+- **Keep AWS and Docker calls thin**: pure methods build the request (`JobSpec.request`, `Deployment.config_request`, `Container.command`, `Image.hash`); the method that sends it does nothing else. Test the pure ones
 
 ## Testing
 
